@@ -4,11 +4,21 @@
 village into a self-sustaining boma. Built with Three.js; all models, textures and icons
 are generated in code.
 
+## Install on Windows
+
+Download `Mmudzi-Setup-x.y.z.exe` from the [Releases page](https://github.com/kondanani-banda/M-mudzi-Game/releases)
+and run it. The installer is not code-signed, so Windows SmartScreen may warn you:
+choose **More info → Run anyway**. `F11` toggles full screen. Uninstall from *Installed apps*.
+
+To publish a new version, raise `version` in `package.json` and publish a GitHub release
+tagged `v<version>`; the *Windows installer* workflow builds, test-installs and attaches it.
+
 ## Run
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173
+npm run desktop  # run as a desktop app
 npm test         # simulation tests, including automated playthroughs
 npm run build    # static site in dist/
 npm run standalone   # one self-contained mmudzi-standalone.html, no server needed
