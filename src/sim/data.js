@@ -1,0 +1,161 @@
+// Static game data: calendar, crops, buildings, technology and progression.
+
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December'];
+
+export const SEASON_LABEL = ['Lean Season', 'Lean Season', 'Lean Season', 'Harvest', 'Drying & Storage',
+  'Dry Season', 'Auction Season', 'Building Season', 'Dry Season', 'Land Preparation',
+  'Planting Season', 'Planting Season'];
+
+export const isRainy = (m) => m >= 10 || m <= 3;
+export const isLean = (m) => m <= 2;
+export const isAuctionOpen = (m) => m >= 3 && m <= 8;
+
+// yield: kg per field in ideal conditions. price: MK per kg.
+export const CROPS = {
+  maize:       { name: 'Maize (chimanga)', yield: 10000, price: 700, harvest: 3, store: 'maize', feeds: 1 },
+  cassava:     { name: 'Cassava', yield: 9000, price: 300, harvest: 4, store: 'maize', feeds: 0.6, hardy: true },
+  sweetpotato: { name: 'Sweet potatoes', yield: 7500, price: 350, harvest: 3, store: 'maize', feeds: 0.6 },
+  pigeonpea:   { name: 'Pigeon peas', yield: 2200, price: 900, harvest: 6, store: 'maize', feeds: 1, legume: true, hardy: true },
+  groundnuts:  { name: 'Groundnuts (mtedza)', yield: 2600, price: 900, harvest: 3, store: 'groundnuts', legume: true },
+  soya:        { name: 'Soya beans', yield: 2400, price: 850, harvest: 3, store: 'soya', legume: true },
+  tobacco:     { name: 'Tobacco (fodya)', yield: 1400, price: 2200, harvest: 3, store: 'tobacco', drains: 2 },
+  cotton:      { name: 'Cotton', yield: 2000, price: 800, harvest: 4, store: 'cotton', drains: 1.4 },
+  sunflower:   { name: 'Sunflower', yield: 2100, price: 700, harvest: 3, store: 'sunflower' },
+};
+
+export const GOODS = {
+  maize: { name: 'Maize', price: 700 },
+  tobacco: { name: 'Tobacco', price: 2200 },
+  groundnuts: { name: 'Groundnuts', price: 900 },
+  soya: { name: 'Soya', price: 850 },
+  cotton: { name: 'Cotton', price: 800 },
+  sunflower: { name: 'Sunflower', price: 700 },
+  chambo: { name: 'Chambo & usipa', price: 3200 },
+};
+
+export const TRANSPORT = [
+  { name: 'Footpaths', cost: 0, bonus: 0.75, mud: 0.6, tier: 1 },
+  { name: 'Kabaza (bicycle taxis)', cost: 250000, bonus: 0.88, mud: 0.72, tier: 1 },
+  { name: 'Boda-boda (motorbikes)', cost: 900000, bonus: 1.0, mud: 0.82, tier: 2 },
+  { name: 'Matola (minibuses)', cost: 2200000, bonus: 1.08, mud: 0.88, tier: 2 },
+  { name: 'Auction cargo trucks', cost: 5500000, bonus: 1.2, mud: 0.94, tier: 3 },
+];
+
+export const PLOUGH = [
+  { name: 'Hand hoe', cost: 0, labor: 1, yield: 1, tier: 1 },
+  { name: 'Oxen plough', cost: 700000, labor: 0.7, yield: 1.08, tier: 1, needs: 'kraal' },
+  { name: 'Small tractor', cost: 4500000, labor: 0.45, yield: 1.18, tier: 2 },
+];
+
+export const ENERGY = [
+  { name: 'Firewood', cost: 0, wood: 1, tier: 1 },
+  { name: 'Charcoal stoves', cost: 400000, wood: 0.7, tier: 2 },
+];
+
+export const CATEGORIES = {
+  housing: 'Housing',
+  farming: 'Farming / Agri',
+  water: 'Water & Sanitation',
+  commerce: 'Commerce / Mills',
+  services: 'Services / Clinic',
+};
+
+// cost in MK, bricks in units, time in months, workers = jobs.
+export const BUILDINGS = {
+  hut: { cat: 'housing', name: 'Traditional Compound', w: 3, h: 3, cost: 120000, time: 1, housing: 60, tier: 1,
+    desc: 'Wattle-and-daub huts under thatch.' },
+  brickhouse: { cat: 'housing', name: 'Burnt-Brick Houses', w: 3, h: 3, cost: 450000, bricks: 8000, time: 2, housing: 110, tier: 2,
+    desc: 'Njilika walls with malata roofs.' },
+  townblock: { cat: 'housing', name: 'Town Shopfronts', w: 4, h: 3, cost: 1600000, bricks: 18000, time: 3, housing: 180, income: 60000, tier: 3,
+    desc: 'Plastered main-street blocks with rooftop solar.' },
+
+  field: { cat: 'farming', name: 'Crop Field', w: 6, h: 5, cost: 80000, time: 1, workers: 25, tier: 1,
+    desc: 'Choose a crop. Planted Nov–Dec, harvested from April.' },
+  crib: { cat: 'farming', name: 'Grain Crib (Nkhokwe)', w: 2, h: 2, cost: 60000, time: 1, storage: 12000, tier: 1,
+    desc: 'Raised store that cuts pest and rot losses.' },
+  silo: { cat: 'farming', name: 'Community Silo', w: 3, h: 3, cost: 1800000, bricks: 6000, time: 2, storage: 60000, tier: 2,
+    desc: 'Sealed storage with very low losses.' },
+  kraal: { cat: 'farming', name: 'Livestock Kraal', w: 4, h: 3, cost: 350000, time: 1, workers: 8, income: 55000, tier: 1,
+    desc: 'Chickens, mbuzi and ng’ombe. Enables the oxen plough.' },
+  fishery: { cat: 'farming', name: 'Fishing Landing', w: 3, h: 2, cost: 250000, time: 1, workers: 15, nearWater: true, tier: 1,
+    desc: 'Catches chambo and usipa. Must be beside the river.' },
+  woodlot: { cat: 'farming', name: 'Woodlot', w: 4, h: 4, cost: 90000, time: 1, workers: 4, tier: 1,
+    desc: 'Replants miombo to offset firewood cutting.' },
+
+  well: { cat: 'water', name: 'Rope Well', w: 2, h: 2, cost: 70000, time: 1, water: 140, tier: 1,
+    desc: 'Cheap, but dries in the late dry season.' },
+  borehole: { cat: 'water', name: 'Afridev Borehole', w: 2, h: 2, cost: 850000, time: 1, water: 455, tier: 1,
+    desc: 'Hand pump with clean, reliable water.' },
+  solarpump: { cat: 'water', name: 'Solar Borehole', w: 2, h: 2, cost: 2400000, time: 2, water: 800, tier: 2,
+    desc: 'Solar pump and tank.' },
+  kiosk: { cat: 'water', name: 'Piped Water Kiosk', w: 2, h: 2, cost: 1300000, bricks: 2000, time: 2, water: 900, needsPower: true, tier: 3,
+    desc: 'Piped supply. Needs the solar mini-grid.' },
+  latrine: { cat: 'water', name: 'VIP Latrines', w: 2, h: 2, cost: 110000, time: 1, sanitation: 320, tier: 1,
+    desc: 'Ventilated latrines reduce cholera.' },
+
+  chigayo: { cat: 'commerce', name: 'Maize Mill (Chigayo)', w: 3, h: 3, cost: 1100000, time: 2, workers: 3, income: 180000, tier: 1,
+    desc: 'Diesel hammer mill, 850 kg/day. Uses 60 L fuel a month.' },
+  stalls: { cat: 'commerce', name: 'Market Stalls', w: 5, h: 4, cost: 200000, time: 1, workers: 12, income: 90000, tier: 1,
+    desc: 'Open-air vegetable and chitenje stalls.' },
+  golosale: { cat: 'commerce', name: 'Grocery (Golosale)', w: 3, h: 3, cost: 500000, bricks: 4000, time: 1, workers: 4, income: 80000, tier: 2,
+    desc: 'Dry goods, soap, salt and airtime.' },
+  tailor: { cat: 'commerce', name: 'Tailoring Shop', w: 3, h: 3, cost: 420000, bricks: 4000, time: 1, workers: 4, income: 60000, tier: 2,
+    desc: 'School uniforms and chitenje.' },
+  bikeshop: { cat: 'commerce', name: 'Bicycle Repair', w: 3, h: 3, cost: 380000, bricks: 3000, time: 1, workers: 3, income: 55000, tier: 2,
+    desc: 'Keeps the kabaza riders moving.' },
+  depot: { cat: 'commerce', name: 'Fertilizer Depot', w: 3, h: 3, cost: 800000, bricks: 5000, time: 2, workers: 4, income: 40000, tier: 2,
+    desc: 'Cuts commercial fertilizer prices by 15%.' },
+  market: { cat: 'commerce', name: 'Covered Marketplace', w: 6, h: 5, cost: 2600000, bricks: 12000, time: 2, workers: 40, income: 320000, tier: 2,
+    desc: 'Permanent shelter. +8% on all crop sales.' },
+  kiln: { cat: 'commerce', name: 'Brick Kiln', w: 4, h: 3, cost: 180000, time: 1, workers: 20, tier: 1,
+    desc: '8,000 bricks per dry-season month. Burns firewood.' },
+  solargrid: { cat: 'commerce', name: 'Solar Mini-grid', w: 4, h: 3, cost: 4800000, time: 2, workers: 4, income: 90000, power: true, tier: 2,
+    desc: 'Electrifies the mill and enables water kiosks.' },
+  mobilemoney: { cat: 'commerce', name: 'Mobile Money Agent', w: 2, h: 2, cost: 300000, bricks: 1500, time: 1, workers: 2, income: 70000, tier: 3,
+    desc: 'Airtel Money / TNM Mpamba booth.' },
+  auction: { cat: 'commerce', name: 'Auction Warehouse', w: 6, h: 4, cost: 5200000, bricks: 25000, time: 3, workers: 30, income: 200000, tier: 3,
+    desc: '+15% on tobacco and cotton.' },
+  factory: { cat: 'commerce', name: 'Agro-Processing Factory', w: 6, h: 5, cost: 12000000, bricks: 40000, time: 4, workers: 80, income: 900000, tier: 3,
+    desc: 'Turns soya, groundnuts and sunflower into goods.' },
+
+  clinic: { cat: 'services', name: 'Health Clinic (Chipatala)', w: 4, h: 3, cost: 1900000, bricks: 6000, time: 2, workers: 8, upkeep: 60000, health: 1800, tier: 1,
+    desc: 'Treats malaria and cares for mothers.' },
+  school: { cat: 'services', name: 'Primary School', w: 5, h: 4, cost: 1500000, bricks: 6000, time: 2, workers: 12, upkeep: 50000, tier: 1,
+    desc: 'A first school block.' },
+  brickschool: { cat: 'services', name: 'Brick School Blocks', w: 5, h: 4, cost: 2800000, bricks: 16000, time: 3, workers: 20, upkeep: 70000, tier: 2,
+    desc: 'Permanent classrooms.' },
+  police: { cat: 'services', name: 'Police Post', w: 3, h: 3, cost: 900000, bricks: 5000, time: 1, workers: 4, upkeep: 35000, tier: 2,
+    desc: 'Keeps stores and markets safe.' },
+  hall: { cat: 'services', name: 'Community Hall', w: 4, h: 4, cost: 700000, bricks: 4000, time: 2, workers: 2, upkeep: 10000, tier: 1,
+    desc: 'For VSLA meetings and drives.' },
+  secondary: { cat: 'services', name: 'Secondary Boarding School', w: 7, h: 5, cost: 6500000, bricks: 30000, time: 4, workers: 35, upkeep: 160000, tier: 2,
+    desc: 'Keeps teenagers learning close to home.' },
+  hospital: { cat: 'services', name: 'District Hospital', w: 6, h: 5, cost: 14000000, bricks: 45000, time: 4, workers: 60, upkeep: 350000, health: 6000, tier: 3,
+    desc: 'Full district health services.' },
+};
+
+export const TIERS = [
+  { name: 'Subsistence Village (M’mudzi)', milestones: [
+    { label: 'Construct an Afridev Borehole', need: 'borehole' },
+    { label: 'Build a Health Clinic', need: 'clinic' },
+    { label: 'Establish a Primary School', need: 'school' },
+    { label: 'Reach 350 villagers', pop: 350 },
+  ] },
+  { name: 'Trading Centre (Malonda)', milestones: [
+    { label: 'Upgrade Trading Post to Marketplace', need: 'market' },
+    { label: 'Build Secondary School', need: 'secondary' },
+    { label: 'Install a Solar Borehole', need: 'solarpump' },
+    { label: 'Open a Police Post', need: 'police' },
+    { label: 'Build Brick School Blocks', need: 'brickschool' },
+    { label: 'Reach 1,700 residents', pop: 1700 },
+  ] },
+  { name: 'Rural Town / Boma (Tawuni)', milestones: [
+    { label: 'Build a District Hospital', need: 'hospital' },
+    { label: 'Pave the main road', flag: 'paved' },
+    { label: 'Open the Agro-Processing Factory', need: 'factory' },
+    { label: 'Reach 2,800 residents', pop: 2800 },
+  ] },
+];
+
+export const PAVE_COST = 9000000;
