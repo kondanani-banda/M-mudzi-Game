@@ -566,7 +566,7 @@ export class World {
     this.scene.background.lerp(sky, k);
     this.scene.fog.color.copy(this.scene.background);
     this.renderer.toneMappingExposure = 0.78 + day * 0.32;
-    for (const light of this.nightLights) light.intensity += ((1 - day) * 4.5 - light.intensity) * k;
+    for (const light of this.nightLights) light.intensity += ((1 - day) * 60 - light.intensity) * k;
     const riverY = state.drought ? -0.14 : rainy ? 0.08 : -0.05;
     this.water.position.y += (riverY - this.water.position.y) * k;
     this.water.material.color.set(state.drought ? '#3c6b76' : rainy ? '#5f8c92' : '#4a8ea6');
