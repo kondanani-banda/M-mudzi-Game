@@ -179,7 +179,7 @@ PANELS.roads = (s) => {
     <div class="row"><span>Bridges</span><b>${s.bridges?.length || 0} tiles (MK ${fmt((s.bridges?.length || 0) * 5000)}/mo upkeep)</b></div>
     <div class="row"><span>Price bonus</span><b class="up">+${bonus.toFixed(1)}%</b></div>
     <p class="dim">Roads must join the existing network, one tile at a time. Shift-click keeps placing. Bridges must connect two opposite riverbanks.</p>
-    <div class="cards">${cards}</div>`];
+    <div class="cards">${cards}</div><hr>${btn('removeMode', 'Remove a road or bridge (50% refund)')}`];
 };
 
 PANELS.council = (s) => {
@@ -297,6 +297,7 @@ export class HUD {
         <button data-action="zoom" data-arg="-1" title="Zoom out">−</button>
         <button data-action="zoom" data-arg="1" title="Zoom in">+</button>
         <button data-action="resetCam" title="Reset view (Home)">⌂</button>
+        <button data-action="undo" title="Undo last placement (Ctrl+Z)">↶</button>
       </div>
       <button id="objective" data-action="goals"></button>
       <aside id="alerts"></aside>
@@ -308,12 +309,17 @@ export class HUD {
       <nav id="menu">${MENU.map((g) => `<div class="group"><h4>${g.title || '&nbsp;'}</h4><div>${g.items.map(([id, icon, label]) =>
         `<button data-action="open" data-arg="${id}">${ICONS[icon]}<span>${label}</span></button>`).join('')}</div></div>`).join('')}</nav>
       <input id="import" type="file" accept="application/json,.json" hidden>
-      <input id="import" type="file" accept="application/json,.json" hidden>
       <div id="modal" hidden></div>`;
     root.addEventListener('click', (e) => {
       this.handlers.unlock?.();
       const el = e.target.closest('[data-action]');
       if (el && el.tagName !== 'SELECT' && !el.disabled) this.handlers.action(el.dataset.action, el.dataset.arg);
+    });
+    root.addEventListener('change', (e) => {
+      if (e.target.dataset.action === 'crop') {
+        this.handlers.action('crop', `${e.target.dataset.arg}:${e.target.value}`);
+        e.target.blur();
+      }
     });
     this.setMuted(stored('mmudzi-muted', '0') === '1');
   }
@@ -321,12 +327,6 @@ export class HUD {
   setMuted(muted) {
     this.$('#mute').innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
     this.$('#mute').title = muted ? 'Unmute sound' : 'Mute sound';
-    root.addEventListener('change', (e) => {
-      if (e.target.dataset.action === 'crop') {
-        this.handlers.action('crop', `${e.target.dataset.arg}:${e.target.value}`);
-        e.target.blur();
-      }
-    });
   }
 
   $(sel) { return this.root.querySelector(sel); }

@@ -13,7 +13,10 @@ const slotKey = (n) => (n === 1 ? SAVE_KEY : `${SAVE_KEY}-${n}`);
 const MONTH_SECONDS = 20;
 
 let state = sim.createGame('centre');
-const ui = { speed: 1, mapMode: 'map', selection: null, placing: null, hover: null, tip: '', monthProgress: 0, slot: 1 };
+const ui = {
+  speed: 1, mapMode: 'map', selection: null, placing: null, removing: null, hover: null,
+  tip: '', monthProgress: 0, slot: 1, undo: [],
+};
 let started = false;
 let toast = { text: '', until: 0 };
 
@@ -54,7 +57,7 @@ function begin(next, slot = ui.slot) {
   state = next;
   ui.slot = slot;
   started = true;
-  Object.assign(ui, { speed: 1, selection: null, placing: null, monthProgress: 0 });
+  Object.assign(ui, { speed: 1, selection: null, placing: null, removing: null, monthProgress: 0, undo: [] });
   hud.open = null;
   hud.modal(null);
   world.clear();
@@ -68,6 +71,12 @@ function refreshWorld() {
   agents.sync(state);
 }
 
+const UNDOABLE = new Set(['demolish', 'upgrade', 'crop', 'fallow', 'fertToggle']);
+const snapshot = () => {
+  ui.undo.push(JSON.stringify(state));
+  if (ui.undo.length > 8) ui.undo.shift();
+};
+
 const attempt = (result) => {
   if (result && !result.ok) {
     notify(result.reason);
@@ -77,6 +86,7 @@ const attempt = (result) => {
 };
 
 function action(name, arg) {
+  if (UNDOABLE.has(name)) snapshot();
   const [a, b] = String(arg ?? '').split(':');
   switch (name) {
     case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1)); break;
@@ -119,6 +129,11 @@ function action(name, arg) {
     case 'rotate': world.rotate(Number(arg) * Math.PI / 12); break;
     case 'zoom': world.zoom(Number(arg)); break;
     case 'resetCam': world.resetCamera(); break;
+    case 'removeMode': ui.removing = ui.removing ? null : 'road'; ui.placing = null; hud.open = null; break;
+    case 'undo':
+      if (ui.undo.length) { state = ui.undo.pop(); refreshWorld(); draw(); notify('Undone'); }
+      else notify('Nothing to undo');
+      break;
     case 'open':
       hud.open = hud.open === arg || !arg ? null : arg;
       ui.placing = null;
@@ -193,11 +208,19 @@ canvas.addEventListener('pointerdown', (e) => { sound.unlock(); down = { x: e.cl
 canvas.addEventListener('pointermove', (e) => { ui.hover = { x: e.clientX, y: e.clientY }; });
 canvas.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
-  if (down.button === 2) { ui.placing = null; draw(); return; }
+  if (down.button === 2) { ui.placing = null; ui.removing = null; draw(); return; }
   ui.hover = { x: e.clientX, y: e.clientY };
-  if (ui.placing) {
+  if (ui.removing) {
+    const p = world.groundPoint(e.clientX, e.clientY);
+    if (p) {
+      snapshot();
+      const result = attempt(sim.removeRoad(state, Math.floor(p.x), Math.floor(p.z)));
+      if (result.ok && !e.shiftKey) ui.removing = null;
+    }
+  } else if (ui.placing) {
     const t = ghostTile();
     if (!t) return;
+    snapshot();
     const result = attempt(sim.place(state, ui.placing, t.x, t.z));
     if (result.ok && !e.shiftKey) ui.placing = null;
   } else {
@@ -244,8 +267,10 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'q' || e.key === 'Q') world.rotate(Math.PI / 12);
   else if (e.key === 'e' || e.key === 'E') world.rotate(-Math.PI / 12);
   else if (e.key === 'Home') world.resetCamera();
+  else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); action('undo'); }
   else if (e.key === 'Escape') {
     if (ui.placing) ui.placing = null;
+    else if (ui.removing) ui.removing = null;
     else if (hud.open) hud.open = null;
     else if (ui.selection) ui.selection = null;
     else if (started) hud.modal(null);
@@ -263,6 +288,9 @@ function draw() {
     const funds = sim.placementCost(state, ui.placing);
     world.showGhost(ui.placing, tile?.x ?? null, tile?.z ?? null, place.ok && funds.ok);
     tip = `Placing <b>${d.name}</b> — ${!funds.ok ? funds.reason : tile && !place.ok ? place.reason : 'click to build'} · Shift keeps placing · Esc cancels`;
+  } else if (ui.removing) {
+    world.showGhost(null);
+    tip = 'Removing roads/bridges — click a tile for a 50% refund · Shift keeps removing · Esc cancels';
   } else {
     world.showGhost(null);
   }

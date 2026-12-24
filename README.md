@@ -26,8 +26,10 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 - **Controls:** drag to pan, right-drag to orbit, scroll to zoom, `Q`/`E` rotate,
   `Space` pause, `1`–`3` speed, `Esc` cancel, `Home` reset view, `Shift`-click to keep placing.
   On-screen camera buttons work on touch devices.
-- **Management:** per-field soil, crop rotation and fallow; in-place building upgrades;
-  village council levies, extension officers, grain bank and crop insurance; bulk orders;
+- **Management:** per-field soil, crop rotation and fallow; living livestock herds (breeding,
+  milk, manure, fodder, destocking); named village households, livelihoods and migration;
+  player-built feeder roads and bridges; in-place building upgrades; village council levies,
+  extension officers, grain bank and crop insurance; bulk orders; undo (`Ctrl+Z`);
   village ledger with charts and yearly reviews.
 - **Saves:** 3 autosaving browser slots, export/import JSON, and automatic migration of old saves.
 
@@ -47,8 +49,9 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 FISP vouchers, transport ladder, brick kilns and deforestation, three progression tiers,
 dynamic rain and river level, villagers with daily routines and weekly market days,
 per-field soil/rotation/fallow and spatial soil/forest minimap overlays, seasonal outlook,
-council policies, achievements and score.
+council policies, achievements and score, player-built roads and bridges, livestock herd
+dynamics, named households and migration.
 
-**Simplified:** livestock are a single kraal; roads are fixed (only paving is an upgrade);
-health, water and forest cover are district-wide values (forest heatmaps are derived from
-cover plus local woodlots and kilns); population is aggregate, with a sample of villagers shown.
+**Simplified:** health, water and forest cover are district-wide values (forest heatmaps are
+derived from cover plus local woodlots and kilns); households are a representative sample
+whose total membership matches the aggregate population rather than a full household economy.

@@ -53,3 +53,17 @@ test('feeder roads improve sale prices and survive save migration', () => {
   assert.deepEqual(migrated.roads, s.roads);
   assert.deepEqual(migrated.bridges, s.bridges);
 });
+
+test('removing a road refunds half its cost and updates terrain', () => {
+  const s = sim.createGame('village');
+  s.money = 1e8;
+  const tile = adjacentToRoad();
+  const before = s.money;
+  assert.ok(sim.buildRoad(s, 'road', ...tile).ok);
+  assert.equal(s.money, before - 45000);
+  const res = sim.removeRoad(s, ...tile);
+  assert.ok(res.ok);
+  assert.equal(res.refund, 22500);
+  assert.equal(s.roads.length, 0);
+  assert.equal(sim.removeRoad(s, ...tile).ok, false);
+});

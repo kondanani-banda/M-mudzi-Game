@@ -14,7 +14,7 @@ export const FUEL_PRICE = 2500;
 export const MILL_FUEL = 60;
 export const GANYU_GANG = 40;
 export const LIVESTOCK_PRICE = { cattle: 180000, goats: 45000, chickens: 12000 };
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const fmt = (n) => Math.round(n).toLocaleString('en-US');
@@ -110,6 +110,20 @@ export function buildRoad(state, type, x, z) {
 }
 
 // Unified placement API used by the HUD and canvas.
+export function removeRoad(state, x, z) {
+  const i = state.roads.findIndex(([rx, rz]) => rx === x && rz === z);
+  const j = state.bridges.findIndex(([bx, bz]) => bx === x && bz === z);
+  const isBridge = i < 0 && j >= 0;
+  if (i < 0 && j < 0) return { ok: false, reason: 'No road or bridge here' };
+  const def = ROAD_DEFS[isBridge ? 'bridge' : 'road'];
+  const refund = Math.round(def.cost / 2);
+  (isBridge ? state.bridges : state.roads).splice(isBridge ? j : i, 1);
+  state.money += refund;
+  log(state, `Removed ${def.name.toLowerCase()} (MK ${fmt(refund)} back)`, 'warn', 'build');
+  refresh(state);
+  return { ok: true, refund };
+}
+
 export const placementCheck = (state, type, x, z) => ROAD_DEFS[type]
   ? canBuildRoad(state, type, x, z) : canPlace(state, type, x, z);
 export const placementCost = (state, type) => ROAD_DEFS[type]
