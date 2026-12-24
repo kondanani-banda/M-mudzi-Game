@@ -16,8 +16,8 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 
 ## Play
 
-- **Four starts:** *Trading Centre* (year 4, 1,420 people), *New Village* (year 1, 240 people),
-  *Drought Years* and *River Floodplain*.
+- **Five starts:** *Trading Centre* (year 4, 1,420 people), *New Village* (year 1, 240 people),
+  *Drought Years*, *River Floodplain*, and *The Great Boma Campaign* (a guided three-act quest).
 - **Calendar:** one month is 20 seconds at normal speed, with a 24-hour day/night cycle.
   Plant Nov–Dec, survive the January–March lean season, harvest in April, sell tobacco
   April–September. The seasonal bar and "months of grain left" indicator show your runway.
@@ -25,12 +25,32 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
   then keep playing in sandbox mode with a final score and achievements.
 - **Controls:** drag to pan, right-drag to orbit, scroll to zoom, `Q`/`E` rotate,
   `Space` pause, `1`–`3` speed, `Esc` cancel, `Home` reset view, `Shift`-click to keep placing.
-  On-screen camera buttons work on touch devices.
-- **Management:** per-field soil, crop rotation and fallow; living livestock herds (breeding,
-  milk, manure, fodder, destocking); named village households, livelihoods and migration;
-  player-built feeder roads and bridges; in-place building upgrades; village council levies,
-  extension officers, grain bank and crop insurance; bulk orders; undo (`Ctrl+Z`);
-  village ledger with charts and yearly reviews.
+  Hotkeys: `T` research tree, `M` materials chain, `C` civic campaigns, `G` goals, `X` road removal.
+  Drag to paint feeder roads or erase them; `Ctrl+Z` undoes.
+- **Village building depth (Age-of-Empires inspired):**
+  - *Spatial service coverage:* wells, boreholes, latrines, clinics, schools, police and stalls
+    serve only nearby compounds. Toggle the **Cover** minimap overlay or select a service
+    building to see its radius; red pins mark homes outside water range.
+  - *Per-building worker assignment:* select any building or field to add/remove workers
+    (up to 150% output) or return to automatic sharing; over-assigning creates a labour shortage.
+  - *Research tree:* era-gated studies with prerequisites and mutually exclusive branches
+    (Building, Tillage, Power, Health), with real bonuses to storage, yields, bricks, prices,
+    health and education.
+  - *Materials chain & construction gangs:* poles/thatch from woodland → kiln bricks →
+    cement works → iron sheet workshop. Buildings consume their materials up front (cancelled
+    sites refund them), and idle hands speed up construction sites.
+  - *Occupations & civic counterplay:* households work as teachers, nurses, traders, artisans,
+    millers, fishers, herders and police, each providing a modest bonus. Time-limited council
+    campaigns (cleanup, literacy, market inspection, grain relief) counter outbreaks, hunger
+    and price shocks, with cooldowns. Alert pins on the map and minimap show what needs attention.
+  - *Wonder landmark:* the unique **Boma Heritage Tower** (tier 3) grants a Heritage Victory
+    if it stands for 12 months.
+- **Management:** per-field soil, crop rotation and fallow (dimba dry-season harvests); living
+  livestock herds (breeding, milk, manure, fodder, destocking); named village households,
+  livelihoods and migration; feeder roads and bridges; in-place building upgrades; village
+  council levies, extension officers, grain bank and crop insurance; bulk orders;
+  monthly rate indicators; village ledger with population, grain, money, land, livestock and
+  market-price charts plus yearly reviews.
 - **Saves:** 3 autosaving browser slots, export/import JSON, and automatic migration of old saves.
 
 ## Layout

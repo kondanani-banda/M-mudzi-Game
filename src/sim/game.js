@@ -3,7 +3,8 @@
 
 import {
   BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS, MATERIAL_COST, MATERIALS,
-  CIVIC, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SERVICE_GROUPS, SPECIALTIES,
+  CAMPAIGN_STAGES, CIVIC, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SERVICE_GROUPS,
+  SPECIALTIES,
   SURNAMES, TECH, TIERS,
   TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
@@ -16,7 +17,7 @@ export const FUEL_PRICE = 2500;
 export const MILL_FUEL = 60;
 export const GANYU_GANG = 40;
 export const LIVESTOCK_PRICE = { cattle: 180000, goats: 45000, chickens: 12000 };
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const fmt = (n) => Math.round(n).toLocaleString('en-US');
@@ -153,6 +154,9 @@ export function canPlace(state, type, x, z) {
     return x < b.x + d.w && x + def.w > b.x && z < b.z + d.h && z + def.h > b.z;
   });
   if (hit) return { ok: false, reason: 'Space already occupied' };
+  if (def.unique && state.buildings.some((b) => b.type === type)) {
+    return { ok: false, reason: `Only one ${def.name} may be built` };
+  }
   if (def.nearWater && !touchesWater(x, z, def.w, def.h)) return { ok: false, reason: 'Must be beside the river' };
   return { ok: true };
 }
@@ -174,6 +178,7 @@ export function affordability(state, type) {
   const def = buildingDef(type);
   if (!def) return { ok: false, reason: 'Unknown building' };
   if (def.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${def.tier}` };
+  if (def.needsPower && !state.power) return { ok: false, reason: 'Requires the Solar Mini-grid' };
   let cost = def.cost, bricks = def.bricks || 0;
   if (type === 'hut' && hasTech(state, 'thatch_craft')) cost = Math.round(cost * 0.8);
   if (bricks && hasTech(state, 'brick_tech')) bricks = Math.round(bricks * 0.85);
@@ -571,6 +576,7 @@ export function refresh(state) {
     + education * 10 + (cov.security / 100) * 7
     + (hasTech(state, 'literacy') ? 5 : 0) + (hasTech(state, 'civic_tech') ? 8 : 0)
     + (civicActive(state, 'literacyDrive') ? 4 : 0)
+    + (has('monument') ? 20 : 0)
     + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
   state.storage = 8000 + list.reduce((s, b) => s + (buildingDef(b.type).storage || 0), 0) * (hasTech(state, 'village_granary') ? 1.25 : 1);
   state.pins = computePins(state);
@@ -823,8 +829,31 @@ export function milestones(state) {
   }));
 }
 
+export function campaignProgress(state) {
+  if (state.campaign === null || !Number.isInteger(state.campaign)) return;
+  if (state.campaign >= CAMPAIGN_STAGES.length) return;
+  const stage = CAMPAIGN_STAGES[state.campaign];
+  if (!stage.check(state)) return;
+  if (stage.reward) {
+    state.money += stage.reward;
+    log(state, `${stage.title} complete — council grant MK ${fmt(stage.reward)}`, 'good', 'star');
+  } else {
+    log(state, `${stage.title} complete!`, 'good', 'star');
+  }
+  state.campaign += 1;
+  const next = CAMPAIGN_STAGES[state.campaign];
+  if (next) log(state, `${next.title}: ${next.desc}`, 'good', 'star');
+}
+
 export function checkProgress(state) {
-  if (state.won || !milestones(state).every((m) => m.done)) return;
+  if (state.won) return;
+  if (state.wonderVictory) {
+    state.won = true;
+    state.victoryShown = false;
+    log(state, 'Zikomo! The Heritage Tower stands — a lasting Boma for the district!', 'good', 'star');
+    return;
+  }
+  if (!milestones(state).every((m) => m.done)) return;
   if (state.tier < TIERS.length) {
     state.tier += 1;
     log(state, `The community has grown into a ${TIERS[state.tier - 1].name}!`, 'good', 'star');
@@ -837,7 +866,8 @@ export function checkProgress(state) {
 
 export const score = (state) => Math.max(0, Math.round(
   state.pop * 2 + state.year * 150 + state.happiness * 40 + state.health * 20
-  + state.forest * 30 + state.soil * 20 - state.debt / 5000 + (state.won ? 5000 : 0),
+  + state.forest * 30 + state.soil * 20 - state.debt / 5000 + (state.won ? 5000 : 0)
+  + (countDone(state, 'monument') ? 3000 + state.monumentAge * 100 : 0),
 ));
 
 export const ACHIEVEMENTS = [
@@ -854,6 +884,8 @@ export const ACHIEVEMENTS = [
     test: (s) => s.pop >= 800 && grainRunway(s).months >= 9 && s.hunger === 0 },
   { id: 'green_boma', name: 'Miombo Steward', desc: 'Keep 70% forest cover to year 5',
     test: (s) => s.forest >= 70 && s.year >= 5 },
+  { id: 'heritage', name: 'A Lasting Landmark', desc: 'Complete the Boma Heritage Tower',
+    test: (s) => countDone(s, 'monument') > 0 },
   { id: 'scholar', name: 'Holders of Knowledge', desc: 'Complete 4 different fields of study',
     test: (s) => (s.tech?.length || 0) >= 4 },
   { id: 'debt_free', name: 'Out of Debt', desc: 'MK 3M in the bank with no loans by year 4',
@@ -912,7 +944,7 @@ function farm(state, ratio) {
     if (f.offSeason && hasTech(state, 'irrigation_tech')) kg *= 1.15;
     if (state.drought && !crop.hardy && !state.irrigation) kg *= 0.65;
     if (state.armyworm && f.crop === 'maize') kg *= 0.6;
-    if (f.offSeason) kg *= 0.5;
+    if (f.offSeason) kg *= hasTech(state, 'irrigation_tech') ? 0.75 : 0.65;
     kg = Math.round(kg * Math.min(1, f.months / 4));
     const stored = addStock(state, crop.store, Math.round(kg * (crop.feeds ?? 1)));
     state.harvested += stored;
@@ -955,7 +987,7 @@ function economy(state, ratio) {
   const rainy = isRainy(state.month);
   const baseLevy = (LEVIES[state.policies?.levy ?? 0]?.income ?? 1) - 1;
   let income = Math.round(state.pop * 90 * (1 + baseLevy * (hasTech(state, 'civic_tech') ? 1.15 : 1))
-    * (hasTech(state, 'civic_tech') ? 1.15 : 1)); // market levies, VSLA thrift and household contributions
+    * (1 + (hasTech(state, 'civic_tech') ? 0.15 : 0) + (countDone(state, 'monument') ? 0.15 : 0)));
   let upkeep = 0;
   for (const [key, offer] of Object.entries(POLICY_OFFERS)) if (state.policies?.[key]) upkeep += offer.upkeep;
   upkeep += (state.bridges?.length || 0) * 5000;
@@ -1224,6 +1256,15 @@ export function advanceMonth(state) {
   demographics(state);
   refresh(state);
   syncFamilies(state);
+  const monument = state.buildings.find((b) => b.type === 'monument' && b.progress >= 1 && !b.broken);
+  if (monument) {
+    state.monumentAge += 1;
+    if (state.monumentAge === 12 && !state.wonderVictory) {
+      state.wonderVictory = true;
+      log(state, 'The Boma Heritage Tower has stood for a year — Heritage Victory!', 'good', 'star');
+    }
+  } else state.monumentAge = 0;
+  campaignProgress(state);
   checkProgress(state);
   checkAchievements(state);
   log(state, `${MONTHS[state.month]}: income MK ${fmt(state.lastIncome)}, costs MK ${fmt(state.lastUpkeep)}`, 'quiet', 'money');
@@ -1234,6 +1275,8 @@ export function advanceMonth(state) {
     happiness: state.happiness, water: state.water, hunger: Math.round(state.hunger * 100),
     cattle: state.herd.cattle, goats: state.herd.goats, chickens: state.herd.chickens,
     migration: state.migration,
+    maizePrice: state.prices.maize, tobaccoPrice: state.prices.tobacco,
+    groundnutsPrice: state.prices.groundnuts,
     income: state.lastIncome, upkeep: state.lastUpkeep, tier: state.tier,
   });
   if (state.history.length > 240) state.history.shift();
@@ -1292,6 +1335,7 @@ function baseState(seed) {
     herd: { cattle: 10, goats: 24, chickens: 50 },
     families: [], migration: 0, emigration: 0, remittances: 0, coverage: {}, staffRatio: 1,
     materials: { poles: 60, cement: 12, iron: 6 }, specialists: {}, civic: {}, pins: [],
+    monumentAge: 0, wonderVictory: false, campaign: null,
     tech: [], research: null,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
@@ -1319,6 +1363,9 @@ export function migrate(data) {
   out.specialists = { ...(data.specialists || {}) };
   out.civic = { ...(data.civic || {}) };
   out.pins = Array.isArray(data.pins) ? data.pins : [];
+  out.monumentAge = Number(data.monumentAge) || 0;
+  out.wonderVictory = Boolean(data.wonderVictory);
+  out.campaign = data.campaign === null || data.campaign === undefined ? null : Number(data.campaign);
   out.tech = Array.isArray(data.tech) ? data.tech : [];
   out.research = data.research && typeof data.research === 'object' ? data.research : null;
   for (const b of out.buildings) {
@@ -1355,7 +1402,8 @@ const TRADING_CENTRE = [
 
 export function createGame(scenario = 'centre', seed = 265) {
   const state = baseState(seed);
-  const villageStart = scenario === 'village' || scenario === 'drought' || scenario === 'floodplain';
+  const villageStart = scenario === 'village' || scenario === 'drought'
+    || scenario === 'floodplain' || scenario === 'campaign';
   const layout = villageStart ? VILLAGE : TRADING_CENTRE;
   for (const [type, x, z, crop] of layout) addBuilding(state, type, x, z, crop ? { crop } : {});
   if (!villageStart) {
@@ -1384,10 +1432,17 @@ export function createGame(scenario = 'centre', seed = 265) {
       village: 'Welcome, Mfumu. Start with clean water and enough food',
       drought: 'Drought Years: the rains are unreliable. Plant hardy crops and guard the granaries',
       floodplain: 'River Floodplain: heavy rains will test your roads, bridges and grain stores',
+      campaign: 'The Great Boma Campaign: three acts from a village to a heritage boma',
     }[scenario];
     log(state, intro, scenario === 'village' ? 'info' : 'warn', 'star');
     log(state, 'Build a Livestock Kraal to keep and breed your animals', 'quiet', 'farm');
-  } else {
+  }
+  if (scenario === 'campaign') {
+    state.campaign = 0;
+    state.difficulty = 'campaign';
+    state.money = 2500000;
+    log(state, `${CAMPAIGN_STAGES[0].title}: ${CAMPAIGN_STAGES[0].desc}`, 'good', 'star');
+  } else if (!villageStart) {
     log(state, 'Tobacco bales in storage — auction opens in April', 'good', 'farm');
     log(state, 'Maize Mill fuel low', 'warn', 'fire');
     log(state, 'Rainy season has arrived', 'info', 'rain');

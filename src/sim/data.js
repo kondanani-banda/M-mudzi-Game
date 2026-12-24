@@ -134,6 +134,9 @@ export const BUILDINGS = {
     desc: 'Keeps teenagers learning close to home.' },
   hospital: { cat: 'services', name: 'District Hospital', w: 6, h: 5, cost: 14000000, bricks: 45000, time: 4, workers: 60, upkeep: 350000, health: 6000, tier: 3,
     desc: 'Full district health services.' },
+  monument: { cat: 'services', name: 'Boma Heritage Tower', w: 5, h: 5, cost: 24000000, bricks: 60000, time: 6,
+    workers: 40, upkeep: 250000, unique: true, tier: 3,
+    desc: 'A landmark tower for the whole district. Hold it standing for 12 months for a Heritage Victory; +20 happiness and +15% levy income.' },
 };
 
 export const TIERS = [
@@ -214,6 +217,7 @@ export const MATERIAL_COST = {
   golosale: { bricks: 40 }, tailor: { bricks: 40 }, bikeshop: { bricks: 30 },
   mobilemoney: { bricks: 20 }, auction: { bricks: 250 }, kiosk: { bricks: 20, cement: 4 },
   cementworks: { bricks: 80 }, workshop: { bricks: 80, cement: 4 },
+  monument: { bricks: 400, cement: 30, iron: 40 },
 };
 
 export const MATERIAL_BUILDINGS = {
@@ -275,6 +279,22 @@ export const SPECIALTIES = {
   Artisan: { needs: ['kiln', 'cementworks', 'workshop'], desc: '+construction gang speed' },
   'Factory worker': { needs: ['factory'], desc: '+factory output' },
 };
+
+// The Great Boma Campaign: a guided three-act quest with grants at each stage.
+export const CAMPAIGN_STAGES = [
+  { title: 'Act I — Roots of the Village',
+    desc: 'Sink a clean borehole, open a clinic and a primary school, and welcome 350 residents.',
+    check: (s) => ['borehole', 'clinic', 'school'].every((t) => s.buildings.some((b) => b.type === t && b.progress >= 1)) && s.pop >= 350,
+    reward: 2500000 },
+  { title: 'Act II — Trade & Craft',
+    desc: 'Build a Covered Marketplace, a Cement Works and an Iron Sheet Workshop to reach tier 3.',
+    check: (s) => ['market', 'cementworks', 'workshop'].every((t) => s.buildings.some((b) => b.type === t && b.progress >= 1)) && s.tier >= 3,
+    reward: 6000000 },
+  { title: 'Act III — The Heritage Boma',
+    desc: 'Raise the Boma Heritage Tower and keep it standing for 12 months.',
+    check: (s) => s.wonderVictory === true,
+    reward: 0 },
+];
 
 // Civic campaigns: deliberate, time-limited counterplay against hazards and slumps.
 export const CIVIC = {

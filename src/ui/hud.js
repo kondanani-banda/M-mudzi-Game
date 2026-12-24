@@ -1,6 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
-  BUILDINGS, CATEGORIES, CIVIC, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS,
+  BUILDINGS, CAMPAIGN_STAGES, CATEGORIES, CIVIC, COVERAGE, CROPS, ENERGY, GOODS, LEVIES,
+  MATERIAL_BUILDINGS,
   MATERIALS, MONTHS, PLOUGH, POLICY_OFFERS, SPECIALTIES,
   ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TECH, TECH_BRANCHES, TIERS, TRANSPORT, PAVE_COST,
   isAuctionOpen, isLean, isRainy,
@@ -318,6 +319,7 @@ function inspector(state, selection) {
     if (b.type === 'chigayo') body += row('Milling Capacity', '850kg/day') + row('Fuel', state.power ? 'Solar grid' : `${fmt(state.fuel)} L diesel`);
     if (d.income) body += row('Profit', `MK ${fmt((b.profit ?? d.income) / 4)}/week`, 'up');
     if (d.housing) body += row('Residents', `up to ${d.housing}`);
+    if (b.type === 'monument') body += row('Heritage Victory', `${state.monumentAge || 0}/12 months standing`, (state.monumentAge || 0) >= 12 ? 'up' : '');
     if (d.water) body += row('Serves', `${d.water} people`);
     if (d.storage) body += row('Capacity', `${fmt(d.storage)} kg`);
   }
@@ -424,6 +426,8 @@ export class HUD {
       stat('calendar', `Year ${state.year}, ${MONTHS[state.month]} (${SEASON_LABEL[state.month]})`, 'Game calendar'),
       stat('people', `${fmt(state.pop)} ${delta}`, `Population · workforce ${l.available}, ${l.demand} jobs · housing ${state.housing}`),
       stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`, `Balance · last month +MK ${fmt(state.lastIncome)} / −MK ${fmt(state.lastUpkeep)}`),
+      stat('chart', `<span class="${state.lastIncome - state.lastUpkeep >= 0 ? 'up' : 'down'}">${state.lastIncome - state.lastUpkeep >= 0 ? '+' : '−'}${money(Math.abs(state.lastIncome - state.lastUpkeep))}/mo</span>`,
+        `Monthly rate: +MK ${fmt(state.lastIncome)} income, −MK ${fmt(state.lastUpkeep)} upkeep & interest`),
       stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (total store ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg)`),
       stat('hourglass', `<span class="${runwayTone}">${runway.months} mo</span>`, `Grain runway: ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
       stat('water', `${state.water}%`, `Clean water access · ${state.coverage?.water ?? 0}% of homes within a borehole/well radius`),
@@ -449,8 +453,11 @@ export class HUD {
     }
 
     const goals = sim.milestones(state).filter((m) => !m.done);
-    this.set('#objective', state.won ? `<b>Victory!</b> ${fmt(sim.score(state))} pts · sandbox mode<small>${state.achievements.length}/${sim.ACHIEVEMENTS.length} achievements · Year ${state.year}</small>`
-      : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}${state.difficulty !== 'normal' ? ` · ${state.difficulty}` : ''}</small>`);
+    const stage = state.campaign != null ? CAMPAIGN_STAGES[state.campaign] : null;
+    const mon = state.buildings.find((b) => b.type === 'monument' && b.progress >= 1 && !b.broken);
+    this.set('#objective', state.won ? `<b>${state.wonderVictory ? 'Heritage Victory!' : 'Victory!'}</b> ${fmt(sim.score(state))} pts · sandbox mode<small>${state.achievements.length}/${sim.ACHIEVEMENTS.length} achievements · Year ${state.year}</small>`
+      : stage ? `<b>${stage.title}</b> — ${stage.desc}<small>Campaign act ${state.campaign + 1}/${CAMPAIGN_STAGES.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}</small>`
+        : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}${state.difficulty !== 'normal' ? ` · ${state.difficulty}` : ''}</small>`);
 
     const alerts = [];
     const add = (icon, text, tone, action = 'open', arg = '') => alerts.push(`<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${text}</span></button>`);
@@ -520,7 +527,11 @@ export class HUD {
   }
 
   showGoals(state) {
-    this.modal(`<h2>The road from village to boma</h2><div class="scroll">${TIERS.map((t, i) => {
+    const campaign = state.campaign != null ? `<h4>Campaign: The Great Boma</h4><ul>${CAMPAIGN_STAGES.map((c, i) =>
+      `<li class="${i < state.campaign ? 'up' : ''}">${i < state.campaign ? '✔' : i === state.campaign ? '▸' : '○'} <b>${c.title}</b> — ${c.desc}</li>`).join('')}</ul>` : '';
+    const tower = `<h4>Heritage Landmark</h4><p class="dim">Build the unique Boma Heritage Tower (tier 3, 400 bricks + 30 cement + 40 iron sheets) and keep it standing for 12 months for a Heritage Victory. Upkeep MK 250,000/mo.</p>
+      <div class="row"><span>Tower standing</span><b>${state.monumentAge || 0} / 12 months</b></div>`;
+    this.modal(`<h2>The road from village to boma</h2><div class="scroll">${campaign}${tower}${TIERS.map((t, i) => {
       const tier = i + 1;
       const list = tier === state.tier ? sim.milestones(state) : t.milestones.map((m) => ({ ...m, done: tier < state.tier }));
       return `<h4 class="${tier === state.tier ? 'now' : ''}">Tier ${tier}: ${t.name}</h4><ul>${list.map((m) => `<li class="${m.done ? 'up' : ''}">${m.done ? '✔' : '○'} ${m.label}</li>`).join('')}</ul>`;
@@ -547,6 +558,7 @@ export class HUD {
       ['Money', [['Balance MK', '#e9b93f', (r) => r.money], ['Debt MK', '#ff7a66', (r) => r.debt]]],
       ['Land & People', [['Soil %', '#8bc34a', (r) => r.soil], ['Forest %', '#5da0d0', (r) => r.forest], ['Health %', '#e0574a', (r) => r.health]]],
       ['Livestock', [['Cattle', '#e3a84a', (r) => r.cattle || 0], ['Goats', '#d8cdb4', (r) => r.goats || 0], ['Chickens', '#f4f1e8', (r) => r.chickens || 0]]],
+      ['Market Prices', [['Maize ×100', '#f0c53a', (r) => (r.maizePrice ?? 1) * 100], ['Tobacco ×40', '#c8102e', (r) => (r.tobaccoPrice ?? 1) * 40], ['Groundnuts ×70', '#8fdc5a', (r) => (r.groundnutsPrice ?? 1) * 70]]],
     ].map(([title, series]) => `<h4>${title}</h4>${chart(rows, series.map(([label, color, value]) => ({ label, color, value })))}`).join('');
 
     const years = new Map();
@@ -589,6 +601,7 @@ export class HUD {
         <button class="card" data-action="start" data-arg="village"><b>New Village</b><span>Year 1. A few thatched compounds, a rope well and 240 people. Start from subsistence.</span></button>
         <button class="card" data-action="start" data-arg="drought"><b>Drought Years</b><span>A harsher climate: dry spells are likely. Plant hardy cassava and pigeon peas, build storage, and consider irrigation or insurance.</span></button>
         <button class="card" data-action="start" data-arg="floodplain"><b>River Floodplain</b><span>Heavy rains wash out roads and spoil grain. Build on high ground and protect your harvest with cribs and silos.</span></button>
+        <button class="card" data-action="start" data-arg="campaign"><b>The Great Boma Campaign</b><span>A guided three-act quest: heal the village, master the materials chain, and raise the Heritage Tower for a grand victory.</span></button>
       </div>
       ${hasSave || inGame ? `<h4>Saved games</h4><div class="slots">${slotRows}</div>` : ''}
       <div class="buttons">${inGame ? btn('export', 'Export save JSON') : ''}${btn('import', 'Import save JSON')}${inGame ? btn('closeModal', 'Resume') : ''}</div>

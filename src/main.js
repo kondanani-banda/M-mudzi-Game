@@ -209,11 +209,38 @@ function ghostTile() {
 
 const canvas = world.renderer.domElement;
 let down = null;
-canvas.addEventListener('pointerdown', (e) => { sound.unlock(); down = { x: e.clientX, y: e.clientY, button: e.button }; });
-canvas.addEventListener('pointermove', (e) => { ui.hover = { x: e.clientX, y: e.clientY }; });
+const dragPaint = (e) => {
+  const isRoad = ROAD_DEFS[ui.placing];
+  if (!down || down.button !== 0 || !(isRoad || ui.removing)) return false;
+  const p = world.groundPoint(e.clientX, e.clientY);
+  if (!p) return false;
+  const x = Math.floor(p.x), z = Math.floor(p.z);
+  const key = `${x},${z}`;
+  if (down.painted.has(key)) return true;
+  down.painted.add(key);
+  if (!down.snapped) { snapshot(); down.snapped = true; }
+  const result = ui.removing ? sim.removeRoad(state, x, z) : sim.place(state, ui.placing, x, z);
+  if (result.ok) { down.dragged = true; refreshWorld(); draw(); }
+  return true;
+};
+canvas.addEventListener('pointerdown', (e) => {
+  sound.unlock();
+  down = { x: e.clientX, y: e.clientY, button: e.button, painted: new Set(), snapped: false, dragged: false };
+});
+canvas.addEventListener('pointermove', (e) => {
+  ui.hover = { x: e.clientX, y: e.clientY };
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) dragPaint(e);
+});
 canvas.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
-  if (down.button === 2) { ui.placing = null; ui.removing = null; draw(); return; }
+  if (!down) return;
+  if (down.button === 2) { ui.placing = null; ui.removing = null; down = null; draw(); return; }
+  if (down.dragged) {
+    if (!e.shiftKey) { ui.placing = null; ui.removing = null; }
+    down = null;
+    draw();
+    return;
+  }
+  if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) { down = null; return; }
   ui.hover = { x: e.clientX, y: e.clientY };
   if (ui.removing) {
     const p = world.groundPoint(e.clientX, e.clientY);
@@ -234,6 +261,7 @@ canvas.addEventListener('pointerup', (e) => {
     const b = !villager && world.pickBuilding(e.clientX, e.clientY, state);
     ui.selection = villager ? { villager } : b ? { id: b.id } : null;
   }
+  down = null;
   refreshWorld();
   draw();
 });
@@ -272,6 +300,11 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'q' || e.key === 'Q') world.rotate(Math.PI / 12);
   else if (e.key === 'e' || e.key === 'E') world.rotate(-Math.PI / 12);
   else if (e.key === 'Home') world.resetCamera();
+  else if (e.key === 't' || e.key === 'T') { action('open', 'tech'); return; }
+  else if (e.key === 'm' || e.key === 'M') { action('open', 'materials'); return; }
+  else if (e.key === 'c' || e.key === 'C') { action('open', 'civic'); return; }
+  else if (e.key === 'g' || e.key === 'G') hud.showGoals(state);
+  else if (e.key === 'x' || e.key === 'X') action('removeMode');
   else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); action('undo'); }
   else if (e.key === 'Escape') {
     if (ui.placing) ui.placing = null;
@@ -292,7 +325,7 @@ function draw() {
     const place = tile ? sim.placementCheck(state, ui.placing, tile.x, tile.z) : { ok: false };
     const funds = sim.placementCost(state, ui.placing);
     world.showGhost(ui.placing, tile?.x ?? null, tile?.z ?? null, place.ok && funds.ok);
-    tip = `Placing <b>${d.name}</b> — ${!funds.ok ? funds.reason : tile && !place.ok ? place.reason : 'click to build'} · Shift keeps placing · Esc cancels`;
+    tip = `Placing <b>${d.name}</b> — ${!funds.ok ? funds.reason : tile && !place.ok ? place.reason : ROAD_DEFS[ui.placing] ? 'click or drag to lay road' : 'click to build'} · Shift keeps placing · Esc cancels`;
   } else if (ui.removing) {
     world.showGhost(null);
     tip = 'Removing roads/bridges — click a tile for a 50% refund · Shift keeps removing · Esc cancels';
