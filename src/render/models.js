@@ -111,7 +111,15 @@ function shop(k, color, awning) {
   clutter(k, 2.2, 2.4, 4);
 }
 
+// Sign materials are cached by their text and colours: a market street full of
+// the same shop front then shares one canvas texture (and one GPU upload)
+// instead of allocating a fresh 512px canvas for every building placed.
+const signMaterials = new Map();
+
 function sign(text, w, h, bg, fg) {
+  const key = `${text}|${w}x${h}|${bg}|${fg}`;
+  const cached = signMaterials.get(key);
+  if (cached) return new THREE.Mesh(new THREE.PlaneGeometry(w, h), cached);
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = Math.round((512 * h) / w);
@@ -130,7 +138,9 @@ function sign(text, w, h, bg, fg) {
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
-  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshLambertMaterial({ map }));
+  const material = new THREE.MeshLambertMaterial({ map });
+  signMaterials.set(key, material);
+  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), material);
 }
 
 const addSign = (group, args, x, y, z) => {
@@ -522,8 +532,11 @@ export function fieldPositions(def) {
   return out;
 }
 
-export function cropMesh(crop, def, material) {
-  const spots = fieldPositions(def);
+// `density` thins the plants per field: a maize field is ~120 plants at 190
+// triangles each, which adds up quickly when a village has a dozen fields.
+export function cropMesh(crop, def, material, density = 1) {
+  const all = fieldPositions(def);
+  const spots = density >= 1 ? all : all.filter((_, i) => (i * 37) % 100 < density * 100);
   const mesh = new THREE.InstancedMesh(cropPlant(crop), material, spots.length);
   mesh.castShadow = true;
   mesh.receiveShadow = true;

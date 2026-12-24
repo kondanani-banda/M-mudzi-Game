@@ -18,9 +18,11 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 
 - **Five starts:** *Trading Centre* (year 4, 1,420 people), *New Village* (year 1, 240 people),
   *Drought Years*, *River Floodplain*, and *The Great Boma Campaign* (a guided three-act quest).
-- **Calendar:** one month is 20 seconds at normal speed, with a 24-hour day/night cycle.
-  Plant Nov–Dec, survive the January–March lean season, harvest in April, sell tobacco
-  April–September. The seasonal bar and "months of grain left" indicator show your runway.
+- **Calendar:** one month is 20 seconds at normal speed. Plant Nov–Dec, survive the
+  January–March lean season, harvest in April, sell tobacco April–September. The seasonal bar
+  and "months of grain left" indicator show your runway.
+- **Adaptive graphics:** the game measures its own frame rate and scales resolution, shadows,
+  scenery and crowd size to keep weak devices smooth; tap the FPS badge to pin a quality level.
 - **Tiers:** finish the milestones at the top of the screen to go Village → Trading Centre → Boma,
   then keep playing in sandbox mode with a final score and achievements.
 - **Controls:** drag to pan, right-drag to orbit, scroll to zoom, `Q`/`E` rotate,

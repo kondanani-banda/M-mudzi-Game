@@ -100,7 +100,8 @@ function upgradeRow(state, key, list, action) {
   const next = list[state[key] + 1];
   if (!next) return `<p>Now: <b>${now.name}</b> — fully upgraded.</p>`;
   const locked = next.tier > state.tier;
-  return `<p>Now: <b>${now.name}</b></p>${btn(action, `Upgrade to ${next.name} — MK ${fmt(next.cost)}`, { off: locked || state.money < next.cost })}
+  const missing = next.needs && !sim.countDone(state, next.needs);
+  return `<p>Now: <b>${now.name}</b></p>${btn(action, `Upgrade to ${next.name} — MK ${fmt(next.cost)}`, { off: locked || missing || state.money < next.cost })}
     ${locked ? `<p class="dim">Unlocks at tier ${next.tier}.</p>` : ''}${next.needs ? `<p class="dim">Needs a ${BUILDINGS[next.needs].name}.</p>` : ''}`;
 }
 
@@ -146,11 +147,17 @@ const PANELS = {
     <p class="dim">Better transport raises farm-gate prices and copes with rainy-season mud. Current price factor: ${Math.round(TRANSPORT[s.transport].bonus * 100)}%.</p>
     <p class="dim">${s.roads?.length || 0} feeder road tiles built (farm-gate bonus +${Math.min(12, ((s.roads?.length || 0) + (s.bridges?.length || 0) * 2) * 0.2).toFixed(1)}%).</p>
     ${s.tier >= 3 ? (s.paved ? '<p class="up">The main road is paved.</p>' : btn('flag', `Pave the main road — MK ${fmt(PAVE_COST)}`, { arg: 'paved', off: s.money < PAVE_COST })) : ''}`],
-  fisp: (s) => ['FISP / AIP Input Subsidy', `<div class="row"><span>Vouchers left</span><b>${s.vouchers} bags</b></div>
+  fisp: (s) => {
+    // Never strand a handful of vouchers: buy up to six, or whatever is left.
+    const sub = Math.min(sim.BAGS_PER_FIELD, s.vouchers);
+    return ['FISP / AIP Input Subsidy', `<div class="row"><span>Vouchers left</span><b>${s.vouchers} bags</b></div>
     <div class="row"><span>Fertilizer in store</span><b>${s.fertiliser} bags</b></div>
     <p class="dim">Each field uses ${sim.BAGS_PER_FIELD} bags (+50% yield over none). New vouchers arrive every October.</p>
-    <div class="buttons">${btn('fert', `6 bags subsidised — MK ${fmt(6 * sim.FERT_SUBSIDISED)}`, { arg: '6:1', off: s.vouchers < 6 })}
-    ${btn('fert', `6 bags commercial — MK ${fmt(6 * sim.fertiliserPrice(s, false))}`, { arg: '6:0' })}</div>`],
+    <div class="buttons">
+    ${sub ? btn('fert', `${sub} bag${sub === 1 ? '' : 's'} subsidised — MK ${fmt(sub * sim.FERT_SUBSIDISED)}`, { arg: `${sub}:1` })
+      : btn('fert', 'No vouchers left', { off: true })}
+    ${btn('fert', `${sim.BAGS_PER_FIELD} bags commercial — MK ${fmt(sim.BAGS_PER_FIELD * sim.fertiliserPrice(s, false))}`, { arg: `${sim.BAGS_PER_FIELD}:0` })}</div>`];
+  },
   community: (s) => {
     const l = sim.labour(s);
     return ['Community & Ganyu Labour', `<div class="row"><span>Workforce</span><b>${l.available} (need ${l.demand})</b></div>
@@ -400,6 +407,14 @@ export class HUD {
       }
     });
     this.setMuted(stored('mmudzi-muted', '0') === '1');
+    // These lists never change; querying them five times a second did not either.
+    this.buttons = {
+      menu: [...root.querySelectorAll('#menu button')],
+      speed: [...root.querySelectorAll('#speed button')],
+      modes: [...root.querySelectorAll('.modes button')],
+    };
+    this.monthBar = root.querySelector('#monthbar i');
+    this.topDirty = true;
   }
 
   setMuted(muted) {
@@ -410,10 +425,35 @@ export class HUD {
   $(sel) { return this.root.querySelector(sel); }
 
   // Only touch the DOM when content changes, so clicks are never lost mid-update.
+  // Returns true when the element was actually rewritten.
   set(sel, html) {
-    if (this.cache.get(sel) === html) return;
+    if (this.cache.get(sel) === html) return false;
     this.cache.set(sel, html);
-    this.$(sel).innerHTML = html;
+    const el = this.$(sel);
+    if (!el) return false;
+    el.innerHTML = html;
+    return true;
+  }
+
+  // The top bar is re-measured only when its contents change or the window
+  // resizes; reading offsetHeight on every update forced a synchronous layout.
+  measureTop(dirty) {
+    if (!dirty && !this.topDirty) return;
+    this.topDirty = false;
+    const height = this.$('#top').offsetHeight;
+    if (height !== this.topHeight) {
+      this.topHeight = height;
+      document.documentElement.style.setProperty('--top', `${height}px`);
+    }
+  }
+
+  refreshLayout() { this.topDirty = true; }
+
+  updateTip(tip) {
+    const el = this.$('#tip');
+    if (!el) return;
+    el.hidden = !tip;
+    if (tip) this.set('#tip', tip);
   }
 
   update(state, ui) {
@@ -422,7 +462,7 @@ export class HUD {
     const l = sim.labour(state);
     const runway = sim.grainRunway(state);
     const runwayTone = runway.months < 2 ? 'down' : runway.months < 4 ? 'warn' : 'up';
-    this.set('#stats', [
+    const statsChanged = this.set('#stats', [
       stat('calendar', `Year ${state.year}, ${MONTHS[state.month]} (${SEASON_LABEL[state.month]})`, 'Game calendar'),
       stat('people', `${fmt(state.pop)} ${delta}`, `Population · workforce ${l.available}, ${l.demand} jobs · housing ${state.housing}`),
       stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`, `Balance · last month +MK ${fmt(state.lastIncome)} / −MK ${fmt(state.lastUpkeep)}`),
@@ -446,11 +486,7 @@ export class HUD {
     this.set('#seasonbar', seasonBar(state));
 
     // The bar wraps on narrow screens; keep the panels below it.
-    const height = this.$('#top').offsetHeight;
-    if (height !== this.topHeight) {
-      this.topHeight = height;
-      document.documentElement.style.setProperty('--top', `${height}px`);
-    }
+    this.measureTop(statsChanged);
 
     const goals = sim.milestones(state).filter((m) => !m.done);
     const stage = state.campaign != null ? CAMPAIGN_STAGES[state.campaign] : null;
@@ -492,14 +528,15 @@ export class HUD {
     this.set('#alerts', alerts.slice(0, 6).join(''));
 
     const panel = this.$('#panel');
+    if (this.open && !PANELS[this.open]) this.open = null; // unknown panel id: never crash the HUD
     panel.hidden = !this.open;
     if (this.open) {
       const [title, body] = PANELS[this.open](state);
       this.set('#panel', `<h3>${title}<button class="x" data-action="closePanel">✕</button></h3><div class="scroll">${body}</div>`);
     }
-    for (const el of this.root.querySelectorAll('#menu button')) el.classList.toggle('on', el.dataset.arg === this.open);
-    for (const el of this.root.querySelectorAll('#speed button')) el.classList.toggle('on', Number(el.dataset.arg) === ui.speed);
-    for (const el of this.root.querySelectorAll('.modes button')) el.classList.toggle('on', el.dataset.arg === ui.mapMode);
+    for (const el of this.buttons.menu) el.classList.toggle('on', el.dataset.arg === this.open);
+    for (const el of this.buttons.speed) el.classList.toggle('on', Number(el.dataset.arg) === ui.speed);
+    for (const el of this.buttons.modes) el.classList.toggle('on', el.dataset.arg === ui.mapMode);
 
     const info = ui.selection && inspector(state, ui.selection);
     this.$('#inspect').hidden = !info;
@@ -508,10 +545,8 @@ export class HUD {
       this.set('#inspect', `<h3>${info[0]}<button class="x" data-action="closeInspect">✕</button></h3><div class="scroll">${info[1]}</div>`);
     }
 
-    const tip = this.$('#tip');
-    tip.hidden = !ui.tip;
-    if (ui.tip) this.set('#tip', ui.tip);
-    this.$('#monthbar i').style.width = `${Math.round(ui.monthProgress * 100)}%`;
+    this.updateTip(ui.tip);
+    if (this.monthBar) this.monthBar.style.width = `${Math.round(ui.monthProgress * 100)}%`;
   }
 
   modal(html) {

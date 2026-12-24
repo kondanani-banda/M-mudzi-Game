@@ -10,8 +10,17 @@ const hash = (x, z) => {
   return s - Math.floor(s);
 };
 
+// Kept between calls: getContext is cheap but not free, and this runs 5x a second.
+let context = null;
+let contextCanvas = null;
+
 export function drawMinimap(canvas, state, view, mode) {
-  const g = canvas.getContext('2d');
+  if (contextCanvas !== canvas) {
+    contextCanvas = canvas;
+    context = canvas.getContext('2d');
+  }
+  const g = context;
+  if (!g) return;
   const sx = canvas.width / MAP_W;
   const sz = canvas.height / MAP_H;
   g.setTransform(sx, 0, 0, sz, 0, 0);

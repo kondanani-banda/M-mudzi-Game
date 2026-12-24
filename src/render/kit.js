@@ -2,7 +2,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+// Double-sided is needed for open cones and flat greenery, but it doubles the
+// fragment work for closed shapes on a tile-based phone GPU. Buildings, people
+// and vehicles are all closed, so they use SOLID and cull their back faces.
 export const MATERIAL = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true });
+export const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.FrontSide, flatShading: true });
 
 const tmp = new THREE.Color();
 let jitterSeed = 7;

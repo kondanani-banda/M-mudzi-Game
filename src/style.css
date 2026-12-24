@@ -168,3 +168,30 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   #alerts { top: calc(var(--top) + 110px); }
   #mapbox { top: calc(var(--top) + 110px); }
 }
+
+/* Frame-rate and quality badge, filled in by the performance governor.
+   Tapping it pins a quality tier, which is also the escape hatch if a phone
+   disagrees with the automatic choice. */
+#perf {
+  position: fixed;
+  right: 8px;
+  bottom: 8px;
+  z-index: 30;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.02em;
+  color: #dbe7ef;
+  background: rgb(9 22 31 / 55%);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#perf[data-tier='low'],
+#perf[data-tier='minimum'] {
+  color: #ffd9a0;
+}
+#perf[data-pinned='1'] {
+  outline: 1px solid rgb(255 217 160 / 60%);
+  color: #ffd9a0;
+}

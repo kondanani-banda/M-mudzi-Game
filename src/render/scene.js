@@ -5,8 +5,10 @@ import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isR
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
-import { Kit, MATERIAL, reseed, rnd } from './kit.js';
-import { createModel, cropMesh, disposeModel } from './models.js';
+import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
+import { BuildingBatch } from './batch.js';
+import { createModel, cropMesh } from './models.js';
+import { QUALITY } from './perf.js';
 
 const smooth = (a, b, v) => {
   const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
@@ -30,6 +32,10 @@ function noise(x, z) {
 
 const riverDist = (x, z) => distToPolyline(x, z, RIVER);
 const roadDist = (x, z) => Math.min(...ROADS.map((r) => distToPolyline(x, z, r)));
+
+// Buildings are batched per map chunk (see render/batch.js).
+const CHUNK_W = MAP_W / 4;
+const CHUNK_H = MAP_H / 4;
 
 export function heightAt(x, z) {
   let h = 0;
@@ -59,7 +65,11 @@ function grainTexture() {
   return t;
 }
 
-function treeGeometry(kind, seed) {
+// `round` is the icosahedron detail of the leaf clusters: 1 is a smooth-ish
+// blob (80 triangles), 0 a faceted one (20). Trees are ~1,000 instances of the
+// heavy version, so this single number is worth hundreds of thousands of
+// triangles per frame on a phone.
+export function treeGeometry(kind, seed, round = 1) {
   reseed(seed);
   const k = new Kit();
   if (kind === 'baobab') {
@@ -68,21 +78,21 @@ function treeGeometry(kind, seed) {
       const a = i * 0.9;
       const end = [Math.cos(a) * 1.15, 2.75 + rnd() * 0.6, Math.sin(a) * 1.15];
       k.rod([0, 2.1, 0], end, 0.15, '#8f735f');
-      k.ball(end[0], end[1] + 0.1, end[2], 0.5, '#66803a', 0.55);
+      k.ball(end[0], end[1] + 0.1, end[2], 0.5, '#66803a', 0.55, round);
     }
-    k.ball(0, 3.2, 0, 0.6, '#6f8a3f', 0.6);
+    k.ball(0, 3.2, 0, 0.6, '#6f8a3f', 0.6, round);
   } else if (kind === 'acacia') {
     k.rod([0, 0, 0], [0.15, 1.2, 0], 0.13, '#6b4a30');
     for (const [x, y, z] of [[0.8, 1.9, 0.2], [-0.6, 1.8, -0.4], [0.05, 2.15, 0.35]]) {
       k.rod([0.15, 1.1, 0], [x, y, z], 0.06, '#6b4a30');
-      k.ball(x, y + 0.1, z, 0.8, '#5d7b2e', 0.32, 1);
-      k.ball(x + 0.25, y + 0.2, z + 0.1, 0.55, '#728f36', 0.34, 1);
+      k.ball(x, y + 0.1, z, 0.8, '#5d7b2e', 0.32, round);
+      k.ball(x + 0.25, y + 0.2, z + 0.1, 0.55, '#728f36', 0.34, round);
     }
   } else if (kind === 'miombo') {
     k.cyl(0, 0, 0, 0.07, 0.12, 0.8, '#5e432d', 6);
-    k.ball(0, 1.15, 0, 0.62, '#4f7330', 0.85, 1);
-    k.ball(0.35, 0.95, 0.15, 0.4, '#5d8236', 0.9, 1);
-    k.ball(-0.3, 1.35, -0.1, 0.4, '#648a3a', 0.85, 1);
+    k.ball(0, 1.15, 0, 0.62, '#4f7330', 0.85, round);
+    k.ball(0.35, 0.95, 0.15, 0.4, '#5d8236', 0.9, round);
+    k.ball(-0.3, 1.35, -0.1, 0.4, '#648a3a', 0.85, round);
   } else if (kind === 'palm') {
     k.rod([0, 0, 0], [0.2, 2.3, 0], 0.11, '#8a7254');
     for (let i = 0; i < 8; i++) {
@@ -91,21 +101,38 @@ function treeGeometry(kind, seed) {
     }
   } else if (kind === 'tuft') {
     for (let i = 0; i < 6; i++) {
-      k.add(new THREE.ConeGeometry(0.035, 0.26 + rnd() * 0.15, 3), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
+      // Open-ended cones: these blades are 5,200 instances of ground clutter and
+      // the base cap of each cone was never visible.
+      k.add(new THREE.ConeGeometry(0.035, 0.26 + rnd() * 0.15, 3, 1, true), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
     }
   } else {
-    k.ball(0, 0.1, 0, 0.3, '#8c7565', 0.7);
-    k.ball(0.25, 0.05, 0.1, 0.18, '#9d8272', 0.8);
+    k.ball(0, 0.1, 0, 0.3, '#8c7565', 0.7, round);
+    k.ball(0.25, 0.05, 0.1, 0.18, '#9d8272', 0.8, round);
   }
   return k.geometry();
 }
 
 export class World {
-  constructor(container) {
+  // `quality` decides the things that can only be chosen once, when the GPU
+  // context and the scenery are built: antialiasing (phones should not pay for
+  // 4x MSAA), how finely the ground is tessellated and how much scenery exists.
+  constructor(container, quality = QUALITY.high) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
-    this.renderer.shadowMap.enabled = true;
+    this.rainDrops = quality.rain;
+    this.terrainScale = quality.terrain ?? 1;
+    this.vegScale = quality.vegetation ?? 1;
+    this.treeRound = quality.treeRound ?? 1;
+    this.cropDensity = quality.crops ?? 1;
+    this.shadowHz = quality.shadowHz ?? 60;
+    this.smokeCap = quality.smoke ?? 60;
+    this.shadowClock = 0;
+    this.renderer = new THREE.WebGLRenderer({ antialias: quality.antialias === true, powerPreference: 'high-performance' });
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, quality.pixelRatio ?? 1.5);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.shadowMap.enabled = quality.shadows !== false;
+    // Shadow maps are refreshed on a schedule (see animate) instead of every
+    // frame; a static village needs none at all.
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     container.appendChild(this.renderer.domElement);
@@ -125,30 +152,39 @@ export class World {
     this.sun = new THREE.DirectionalLight('#ffe6bd', 2.5);
     this.sun.position.set(-4, 30, 40);
     this.sun.target.position.set(28, 0, 22);
-    this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.castShadow = quality.shadows !== false;
+    this.sun.shadow.mapSize.set(quality.shadowSize || 512, quality.shadowSize || 512);
     Object.assign(this.sun.shadow.camera, { left: -42, right: 42, top: 38, bottom: -38, near: 1, far: 110 });
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.03;
     this.scene.add(this.hemi, this.sun, this.sun.target);
-    // Warm pools of light around the settlement after dusk.
-    this.nightLights = [[28, 2.4, 28], [38, 2.4, 19], [15, 2.4, 24]].map(([x, y, z]) => {
-      const light = new THREE.PointLight('#ffb45a', 0, 18, 1.6);
-      light.position.set(x, y, z);
-      this.scene.add(light);
-      return light;
-    });
 
-    this.buildings = new Map();
+    // Buildings are merged into one mesh per map chunk, so a town of hundreds
+    // of huts costs a handful of draw calls instead of one per hut.
+    this.batch = new BuildingBatch(this.scene, CHUNK_W, CHUNK_H);
+    this.crops = new Map(); // field id -> InstancedMesh
     this.raycaster = new THREE.Raycaster();
     this.smoke = [];
     this.wet = null;
     this.layoutKey = '';
+    this.quality = null;
     this.makeTerrain();
     this.makeRiver();
     this.makeMountains();
     this.makeVegetation();
     this.makeBridge();
+    this.coverRing = new THREE.Mesh(new THREE.RingGeometry(0.982, 1, 64),
+      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
+    this.coverRing.rotation.x = -Math.PI / 2;
+    this.coverRing.visible = false;
+    this.ghostCover = false;
+    this.pinGroup = new THREE.Group();
+    this.pinKey = '';
+    this.pinGeo = new THREE.ConeGeometry(0.42, 1.1, 6);
+    this.pinMats = Object.fromEntries(Object.entries({
+      repair: '#ff4a3a', build: '#52e06a', water: '#4aa3e0', food: '#f0c53a', farm: '#e0574a',
+    }).map(([k, color]) => [k, new THREE.MeshBasicMaterial({ color })]));
+    this.scene.add(this.coverRing, this.pinGroup);
     this.makeRain();
     this.makeGhost();
     this.makeSmoke();
@@ -176,19 +212,69 @@ export class World {
     this.camera.position.copy(this.controls.target).add(offset);
   }
 
-  zoom(dir) {
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    const len = Math.max(this.controls.minDistance, Math.min(this.controls.maxDistance,
-      offset.length() * (dir > 0 ? 0.82 : 1.22)));
-    offset.setLength(len);
-    this.camera.position.copy(this.controls.target).add(offset);
-    this.controls.update();
+  // Applies a quality tier: render resolution, shadow budget, how much scenery
+  // and rain is drawn. Called by the frame-time governor as the device copes.
+  setQuality(q) {
+    if (!q) return;
+    const previous = this.quality;
+    this.quality = q;
+    this.shadowHz = q.shadowHz ?? 60;
+    this.smokeCap = Math.min(this.smoke.length, q.smoke ?? 0);
+    const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
+    if (ratio !== this.pixelRatio) {
+      this.pixelRatio = ratio;
+      this.renderer.setPixelRatio(ratio);
+      this.resize();
+    }
+    const shadowsOn = q.shadows !== false;
+    if (shadowsOn !== this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.enabled = shadowsOn;
+      this.sun.castShadow = shadowsOn;
+      // Toggling shadows changes every program's defines.
+      this.scene.traverse((o) => {
+        if (!o.material) return;
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.needsUpdate = true;
+      });
+    }
+    const size = shadowsOn ? q.shadowSize : 0;
+    if (size && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    if (q.vegetation !== previous?.vegetation) {
+      for (const { list, mesh } of this.vegetation) this.thinVegetation(list, mesh, q.vegetation);
+    }
+    if (q.crops !== undefined && q.crops !== this.cropDensity) {
+      // Fields are rebuilt at the new plant density on the next sync.
+      this.cropDensity = q.crops;
+      for (const mesh of this.crops.values()) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.dispose();
+      }
+      this.crops.clear();
+    }
+    const drops = Math.min(this.rainDrops, Math.max(120, Math.round(q.rain)));
+    this.rain.geometry.setDrawRange(0, drops * 2);
+  }
+
+  thinVegetation(list, mesh, factor) {
+    // The scene was built at this.vegScale, so a factor is relative to that.
+    const relative = this.vegScale ? factor / this.vegScale : factor;
+    if (relative >= 1) {
+      mesh.count = list.length;
+      return;
+    }
+    // Instances are in random order, so the first N are spread over the map.
+    mesh.count = Math.max(1, Math.round(list.length * relative));
   }
 
   resize() {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     this.renderer.setSize(w, h);
+    this.viewRect = { left: 0, top: 0, width: w, height: h };
     this.camera.aspect = w / h;
     // Lens shift: lift the horizon into view without tilting the camera.
     this.camera.setViewOffset(w, h, 0, -h * 0.15, w, h);
@@ -200,7 +286,11 @@ export class World {
     const z0 = -100;
     const w = 176;
     const d = 190;
-    const geo = new THREE.PlaneGeometry(w, d, w * 2.5, d * 2.5);
+    // 1.75 quads per unit keeps the road edges and the hill smooth while
+    // halving the triangles the GPU has to push (2.5 was ~420k triangles just
+    // for the ground).
+    const seg = 1.75 * this.terrainScale;
+    const geo = new THREE.PlaneGeometry(w, d, Math.round(w * seg), Math.round(d * seg));
     geo.rotateX(-Math.PI / 2);
     geo.translate(x0 + w / 2, 0, z0 + d / 2);
     const pos = geo.attributes.position;
@@ -212,41 +302,77 @@ export class World {
     this.scene.add(this.ground);
   }
 
-  paintTerrain(rainy, state) {
-    const geo = this.ground.geometry;
-    const roads = state?.roads || [];
-    const bridges = state?.bridges || [];
-    const onRoad = (x, z) => roads.some(([rx, rz]) => rx === x && rz === z);
-    const onBridge = (x, z) => bridges.some(([bx, bz]) => bx === x && bz === z);
-    const pos = geo.attributes.position;
-    const col = geo.attributes.color;
+  // Both season palettes are painted once, in a single pass over the vertices.
+  // Switching seasons is then a buffer copy instead of ~100 ms of noise maths
+  // in the middle of a frame.
+  buildTerrainPalettes() {
+    const pos = this.ground.geometry.attributes.position;
+    const dry = new Float32Array(pos.count * 3);
+    const wet = new Float32Array(pos.count * 3);
     const c = new THREE.Color();
     const tone = (hex) => new THREE.Color(hex);
-    const grassA = tone(rainy ? '#8ea84e' : '#b9aa5c');
-    const grassB = tone(rainy ? '#b7b85e' : '#d6bb74');
+    const drySet = {
+      grassA: tone('#b9aa5c'), grassB: tone('#d6bb74'), road: tone('#d08c5c'), rut: tone('#e0a875'),
+    };
+    const wetSet = {
+      grassA: tone('#8ea84e'), grassB: tone('#b7b85e'), road: tone('#bc7248'), rut: tone('#a65f3a'),
+    };
     const earth = tone('#cf9060');
-    const road = tone(rainy ? '#bc7248' : '#d08c5c');
-    const rut = tone(rainy ? '#a65f3a' : '#e0a875');
     const bank = tone('#8d7450');
     const rock = tone('#a06a4c');
+
+    const shade = (palette, grass, earthF, roadF, rutF, bankF, rockF, out, i3) => {
+      c.copy(palette.grassA).lerp(palette.grassB, grass);
+      c.lerp(earth, earthF);
+      c.lerp(palette.road, roadF);
+      c.lerp(palette.rut, rutF);
+      c.lerp(bank, bankF);
+      c.lerp(rock, rockF);
+      out[i3] = c.r;
+      out[i3 + 1] = c.g;
+      out[i3 + 2] = c.b;
+    };
+
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      c.copy(grassA).lerp(grassB, smooth(0.3, 0.7, noise(x * 0.22, z * 0.22)));
+      const grass = smooth(0.3, 0.7, noise(x * 0.22, z * 0.22));
       // Bare red earth is concentrated around the trading centre.
       const village = smooth(19, 7, Math.hypot((x - 29) * 0.85, z - 27));
       const patch = smooth(0.45, 0.75, noise(x * 0.31 + 9, z * 0.31) * 0.65 + noise(x * 1.1, z * 1.1) * 0.35 + village * 0.3);
-      c.lerp(earth, patch * (0.55 + village * 0.4));
+      const earthF = patch * (0.55 + village * 0.4);
       const rd = roadDist(x, z) + (noise(x * 2.3, z * 2.3) - 0.5) * 0.5;
-      c.lerp(road, smooth(ROAD_HALF_WIDTH + 0.45, ROAD_HALF_WIDTH - 0.3, rd));
-      c.lerp(rut, smooth(0.2, 0.05, Math.abs(rd - 0.42)) * 0.7);
-      c.lerp(bank, smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z)));
+      const roadF = smooth(ROAD_HALF_WIDTH + 0.45, ROAD_HALF_WIDTH - 0.3, rd);
+      const rutF = smooth(0.2, 0.05, Math.abs(rd - 0.42)) * 0.7;
+      const bankF = smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z));
       const hill = smooth(HILL.r, 2, Math.hypot(x - HILL.x, z - HILL.z));
-      c.lerp(rock, hill * smooth(0.52, 0.72, noise(x * 0.8, z * 0.8)));
-      const tx = Math.floor(x), tz = Math.floor(z);
-      if (onRoad(tx, tz)) c.lerp(state.paved ? tone('#4a4a4a') : road, 0.9);
-      if (onBridge(tx, tz)) c.lerp(tone('#8a6645'), 0.95);
-      col.setXYZ(i, c.r, c.g, c.b);
+      const rockF = hill * smooth(0.52, 0.72, noise(x * 0.8, z * 0.8));
+      const i3 = i * 3;
+      shade(drySet, grass, earthF, roadF, rutF, bankF, rockF, dry, i3);
+      shade(wetSet, grass, earthF, roadF, rutF, bankF, rockF, wet, i3);
+    }
+    return { dry, wet };
+  }
+
+  paintTerrain(rainy, state) {
+    this.palettes ??= this.buildTerrainPalettes();
+    const col = this.ground.geometry.attributes.color;
+    const arr = col.array;
+    arr.set(rainy ? this.palettes.wet : this.palettes.dry);
+    const roads = state?.roads || [];
+    const bridges = state?.bridges || [];
+    if (roads.length || bridges.length) {
+      const pos = this.ground.geometry.attributes.position;
+      const roadC = new THREE.Color(state.paved ? '#4a4a4a' : rainy ? '#bc7248' : '#d08c5c');
+      const bridgeC = new THREE.Color('#8a6645');
+      const roadSet = new Set(roads.map(([x, z]) => z * MAP_W + x));
+      const bridgeSet = new Set(bridges.map(([x, z]) => z * MAP_W + x));
+      for (let i = 0; i < pos.count; i++) {
+        const key = Math.floor(pos.getZ(i)) * MAP_W + Math.floor(pos.getX(i));
+        const c = bridgeSet.has(key) ? bridgeC : roadSet.has(key) ? roadC : null;
+        if (!c) continue;
+        arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b;
+      }
     }
     col.needsUpdate = true;
   }
@@ -293,10 +419,12 @@ export class World {
     const spots = { baobab: [], acacia: [], miombo: [], palm: [], tuft: [], rock: [] };
     reseed(2024);
     const clear = (x, z, pad) => roadDist(x, z) > ROAD_HALF_WIDTH + pad && riverDist(x, z) > RIVER_HALF_WIDTH + pad * 0.7;
-    const add = (kind, x, z, s) => spots[kind].push({ x, z, s, r: rnd() * Math.PI * 2, keep: rnd() });
+    // Height is sampled once: it never changes and heightAt() is the most
+    // expensive part of re-placing the vegetation.
+    const add = (kind, x, z, s) => spots[kind].push({ x, z, y: heightAt(x, z) - 0.04, s, r: rnd() * Math.PI * 2, keep: rnd() });
     for (const [x, z, s] of [[18.5, 8, 1.25], [1, 20, 1.0], [-6, 36, 0.9], [57, 40, 1.1], [62, 6, 1]]) add('baobab', x, z, s);
     for (const [x, z] of [[24, 13], [23.4, 14.4], [51, 42], [44, 3], [49, 6]]) add('palm', x, z, 1);
-    for (let i = 0; i < 1800; i++) {
+    for (let i = 0, n = Math.round(1800 * this.vegScale); i < n; i++) {
       const x = -45 + rnd() * 145;
       const z = -50 + rnd() * 122;
       if (!clear(x, z, 1.2)) continue;
@@ -306,7 +434,7 @@ export class World {
       if (!inside && noise(x * 0.12, z * 0.12) < 0.45) continue;
       add(rnd() < 0.22 ? 'acacia' : 'miombo', x, z, 0.55 + rnd() * 0.65);
     }
-    for (let i = 0; i < 5200; i++) {
+    for (let i = 0, n = Math.round(5200 * this.vegScale); i < n; i++) {
       const x = -12 + rnd() * 80;
       const z = -12 + rnd() * 66;
       if (clear(x, z, 0.4)) add('tuft', x, z, 0.7 + rnd() * 0.7);
@@ -316,14 +444,26 @@ export class World {
       const d = rnd() * HILL.r;
       add('rock', HILL.x + Math.cos(a) * d, HILL.z + Math.sin(a) * d, 0.6 + rnd() * 1.8);
     }
+    this.vegTiles = new Map();
     this.vegetation = Object.entries(spots).map(([kind, list], i) => {
-      const material = kind === 'tuft' ? MATERIAL.clone() : MATERIAL;
-      const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i), material, list.length);
+      // Grass blades are open cones and stay two-sided; trunks and canopies
+      // are closed, so they cull their back faces.
+      const material = kind === 'tuft' ? MATERIAL.clone() : SOLID;
+      const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i, this.treeRound), material, list.length);
       mesh.castShadow = kind !== 'tuft';
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
-      return { kind, list, mesh };
+      const entry = { kind, list, mesh };
+      // Index every plant by the tile it stands on, so hiding the plants under
+      // one new building touches a handful of instances instead of all of them.
+      list.forEach((t, index) => {
+        const key = Math.floor(t.z) * MAP_W + Math.floor(t.x);
+        const bucket = this.vegTiles.get(key);
+        if (bucket) bucket.push({ entry, index });
+        else this.vegTiles.set(key, [{ entry, index }]);
+      });
+      return entry;
     });
   }
 
@@ -332,20 +472,61 @@ export class World {
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const covered = (x, z) => state.buildings.some((b) => {
+    const pos = new THREE.Vector3();
+    const scale = new THREE.Vector3();
+    // Buildings as a tile lookup: testing every plant against every building
+    // made this a multi-millisecond hitch every time the forest changed.
+    const covered = new Set();
+    for (const b of state.buildings) {
       const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
-      return x > b.x - 0.7 && x < b.x + d.w + 0.7 && z > b.z - 0.7 && z < b.z + d.h + 0.7;
-    });
+      for (let z = Math.floor(b.z - 0.7); z <= Math.floor(b.z + d.h + 0.7); z++) {
+        for (let x = Math.floor(b.x - 0.7); x <= Math.floor(b.x + d.w + 0.7); x++) {
+          if (x >= 0 && x < MAP_W && z >= 0 && z < MAP_H) covered.add(z * MAP_W + x);
+        }
+      }
+    }
+    const coveredAt = (x, z) => {
+      const ix = Math.floor(x);
+      const iz = Math.floor(z);
+      return ix >= 0 && ix < MAP_W && iz >= 0 && iz < MAP_H && covered.has(iz * MAP_W + ix);
+    };
     const cover = 0.25 + (state.forest / 100) * 0.85;
     for (const { kind, list, mesh } of this.vegetation) {
       list.forEach((t, i) => {
-        const cut = (kind === 'miombo' && t.keep > cover) || covered(t.x, t.z);
+        const cut = (kind === 'miombo' && t.keep > cover) || coveredAt(t.x, t.z);
+        t.cut = cut;
         const s = cut ? 0 : t.s;
         q.setFromAxisAngle(up, t.r);
-        m.compose(new THREE.Vector3(t.x, heightAt(t.x, t.z) - 0.04, t.z), q, new THREE.Vector3(s, s, s));
+        pos.set(t.x, t.y, t.z);
+        scale.set(s, s, s);
+        m.compose(pos, q, scale);
         mesh.setMatrixAt(i, m);
       });
       mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  // Hides the plants under one new building. Re-placing all 5,000 instances
+  // (and re-uploading every instance buffer) on each placement was a visible
+  // hitch on phones; this touches only the plants in that footprint.
+  coverFootprint(b) {
+    if (!this.vegTiles) return;
+    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+    if (!d) return;
+    const zero = this.zeroMatrix ?? (this.zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0));
+    for (let z = Math.floor(b.z - 0.7); z <= Math.floor(b.z + d.h + 0.7); z++) {
+      for (let x = Math.floor(b.x - 0.7); x <= Math.floor(b.x + d.w + 0.7); x++) {
+        if (x < 0 || x >= MAP_W || z < 0 || z >= MAP_H) continue;
+        const bucket = this.vegTiles.get(z * MAP_W + x);
+        if (!bucket) continue;
+        for (const { entry, index } of bucket) {
+          const t = entry.list[index];
+          if (t.cut) continue;
+          t.cut = true;
+          entry.mesh.setMatrixAt(index, zero);
+          entry.mesh.instanceMatrix.needsUpdate = true;
+        }
+      }
     }
   }
 
@@ -375,7 +556,7 @@ export class World {
   }
 
   makeRain() {
-    const n = 2600;
+    const n = this.rainDrops;
     const pos = new Float32Array(n * 6);
     for (let i = 0; i < n; i++) {
       const x = -8 + Math.random() * 72;
@@ -401,11 +582,13 @@ export class World {
     g.fillStyle = grad;
     g.fillRect(0, 0, 64, 64);
     const map = new THREE.CanvasTexture(c);
-    for (let i = 0; i < 60; i++) {
+    // Each sprite is its own draw call and a transparent quad, so the number is
+    // a quality setting rather than a constant sixty.
+    for (let i = 0; i < this.smokeCap; i++) {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, color: '#cfcac4', transparent: true, depthWrite: false }));
       s.visible = false;
       this.scene.add(s);
-      this.smoke.push({ sprite: s, t: i / 60 });
+      this.smoke.push({ sprite: s, t: i / Math.max(1, this.smokeCap) });
     }
     this.chimneys = [];
   }
@@ -423,18 +606,7 @@ export class World {
     this.select = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 0.02, 1)), new THREE.LineBasicMaterial({ color: '#ffd75a', depthTest: false }));
     this.select.visible = false;
     this.select.renderOrder = 5;
-    this.coverRing = new THREE.Mesh(new THREE.RingGeometry(0.982, 1, 64),
-      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
-    this.coverRing.rotation.x = -Math.PI / 2;
-    this.coverRing.visible = false;
-    this.ghostCover = false;
-    this.pinGroup = new THREE.Group();
-    this.pinKey = '';
-    this.pinGeo = new THREE.ConeGeometry(0.42, 1.1, 6);
-    this.pinMats = Object.fromEntries(Object.entries({
-      repair: '#ff4a3a', build: '#52e06a', water: '#4aa3e0', food: '#f0c53a', farm: '#e0574a',
-    }).map(([k, color]) => [k, new THREE.MeshBasicMaterial({ color })]));
-    this.scene.add(this.ghost, this.grid, this.select, this.coverRing, this.pinGroup);
+    this.scene.add(this.ghost, this.grid, this.select);
   }
 
   setCoverRing(type, cx, cz) {
@@ -459,7 +631,10 @@ export class World {
     const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type] || ROAD_DEFS[type];
     this.ghost.scale.set(d.w, 1, d.h);
     this.ghost.position.set(x + d.w / 2, 0.2, z + d.h / 2);
-    this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
+    if (this.ghostOk !== ok) {
+      this.ghostOk = ok;
+      this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
+    }
   }
 
   showSelection(b) {
@@ -477,7 +652,7 @@ export class World {
   // Brings meshes in line with the simulation state.
   sync(state) {
     const rainy = isRainy(state.month);
-    const roadKey = `${state.roads.length}|${state.bridges.length}`;
+    const roadKey = `${(state.roads?.length || 0)}|${(state.bridges?.length || 0)}`;
     if (rainy !== this.wet || roadKey !== this.roadKey) {
       this.wet = rainy;
       this.roadKey = roadKey;
@@ -497,21 +672,21 @@ export class World {
       }
     }
     const seen = new Set();
+    const added = [];
+    let removed = 0;
     this.chimneys = [];
     for (const b of state.buildings) {
       seen.add(b.id);
       const def = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+      // Construction progress only matters at quarter steps: rebuilding on every
+      // tick of the bar would re-merge the chunk over and over.
       const key = `${b.type}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
-      let entry = this.buildings.get(b.id);
-      if (!entry || entry.key !== key) {
-        if (entry) this.remove(entry);
+      if (!this.batch.has(b.id, key, b)) {
         const group = createModel(b);
-        group.position.set(b.x + def.w / 2, 0, b.z + def.h / 2);
-        this.scene.add(group);
-        entry = { group, key };
-        this.buildings.set(b.id, entry);
+        this.batch.set(b.id, key, b, group, b.x + def.w / 2, b.z + def.h / 2);
+        if (b.progress >= 1) added.push(b);
       }
-      if (b.type === 'field') this.syncCrop(entry, b);
+      if (b.type === 'field') this.syncCrop(b);
       if (b.progress >= 1) {
         const at = (x, y, z) => this.chimneys.push([b.x + def.w / 2 + x, y, b.z + def.h / 2 + z]);
         if (b.type === 'kiln' && !rainy) { at(-1.0, 2.0, -0.5); at(0.1, 2.0, -0.5); }
@@ -519,16 +694,32 @@ export class World {
         if (b.type === 'factory') at(2.4, 3.5, -1.9);
       }
     }
-    for (const [id, entry] of this.buildings) {
-      if (!seen.has(id)) {
-        this.remove(entry);
-        this.buildings.delete(id);
+    let changed = false;
+    for (const id of [...this.batch.ids()]) {
+      if (seen.has(id)) continue;
+      this.batch.remove(id);
+      const crop = this.crops.get(id);
+      if (crop) {
+        this.scene.remove(crop);
+        crop.geometry.dispose();
+        crop.dispose();
+        this.crops.delete(id);
       }
+      changed = true;
+      removed += 1;
     }
-    const layout = `${state.buildings.map((b) => b.id).join()}|${Math.round(state.forest / 4)}`;
+    if (changed || this.batch.dirty.size) this.batch.flush();
+    const forest = Math.round(state.forest / 4);
+    const layout = `${state.buildings.map((b) => b.id).join()}|${forest}`;
     if (layout !== this.layoutKey) {
       this.layoutKey = layout;
-      this.placeVegetation(state);
+      // A woodland that regrows, or plants freed by a demolition, needs the
+      // whole pass; a single new building only covers its own footprint.
+      const full = this.needFullVegetation || removed || forest !== this.forestKey;
+      this.forestKey = forest;
+      this.needFullVegetation = false;
+      if (full) this.placeVegetation(state);
+      else for (const b of added) this.coverFootprint(b);
     }
   }
 
@@ -540,7 +731,7 @@ export class World {
       this.scene.add(this.bridgeGroup);
     }
     this.bridgeGroup.clear();
-    for (const [x, z] of state.bridges) {
+    for (const [x, z] of state.bridges || []) {
       const m = new THREE.Mesh(this.bridgeDeck, this.bridgeMat);
       m.position.set(x + 0.5, -0.06, z + 0.5);
       m.receiveShadow = true;
@@ -548,69 +739,85 @@ export class World {
     }
   }
 
-  syncCrop(entry, b) {
+  syncCrop(b) {
+    const def = BUILDINGS.field;
     const stage = b.planted && b.progress >= 1 ? Math.round(b.growth * 10) / 10 : 0;
     const key = `${b.crop}:${stage}`;
-    if (entry.cropKey === key) return;
-    entry.cropKey = key;
-    if (entry.crops) {
-      entry.group.remove(entry.crops);
-      entry.crops.dispose();
-      entry.crops = null;
+    let mesh = this.crops.get(b.id);
+    if (mesh && mesh.userData.key === key) return;
+    if (mesh) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.dispose();
+      this.crops.delete(b.id);
+      mesh = null;
     }
     if (!stage) return;
-    const mesh = cropMesh(b.crop, BUILDINGS.field, MATERIAL);
+    mesh = cropMesh(b.crop, def, SOLID, this.cropDensity);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
+    const axis = new THREE.Vector3(0, 1, 0);
+    const pos = new THREE.Vector3();
+    const scale = new THREE.Vector3();
     const s = 0.35 + stage * 0.75;
     mesh.userData.spots.forEach(([x, z], i) => {
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), hash(x, z) * 6);
+      q.setFromAxisAngle(axis, hash(x, z) * 6);
       const v = s * (0.85 + hash(z, x) * 0.3);
-      m.compose(new THREE.Vector3(x, 0.07, z), q, new THREE.Vector3(v, v, v));
+      m.compose(pos.set(x, 0.07, z), q, scale.set(v, v, v));
       mesh.setMatrixAt(i, m);
     });
-    entry.crops = mesh;
-    entry.group.add(mesh);
-  }
-
-  remove(entry) {
-    this.scene.remove(entry.group);
-    disposeModel(entry.group);
+    mesh.userData.key = key;
+    mesh.position.set(b.x + def.w / 2, 0, b.z + def.h / 2);
+    this.scene.add(mesh);
+    this.crops.set(b.id, mesh);
   }
 
   clear() {
-    for (const entry of this.buildings.values()) this.remove(entry);
-    this.buildings.clear();
+    this.batch.clear();
+    for (const mesh of this.crops.values()) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.dispose();
+    }
+    this.crops.clear();
     this.layoutKey = '';
+    this.needFullVegetation = true;
     this.wet = null;
-    this.roadKey = '';
   }
 
   ray(clientX, clientY) {
-    const r = this.renderer.domElement.getBoundingClientRect();
-    this.raycaster.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera);
+    // The canvas fills the viewport, so its rect only changes on resize. Reading
+    // it every frame forced a layout on each pointer-move and ghost update.
+    const r = this.viewRect ?? this.renderer.domElement.getBoundingClientRect();
+    this.ndc ??= new THREE.Vector2();
+    this.ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
     return this.raycaster;
   }
 
+  // Ground hit for a screen point. The vector is reused: copy it if it must
+  // outlive the call (see viewCorners in main.js).
   groundPoint(clientX, clientY) {
-    const out = new THREE.Vector3();
-    return this.ray(clientX, clientY).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), out);
+    this.groundPlane ??= new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this.groundOut ??= new THREE.Vector3();
+    return this.ray(clientX, clientY).ray.intersectPlane(this.groundPlane, this.groundOut);
   }
 
   pickBuilding(clientX, clientY, state) {
-    const groups = [...this.buildings.values()].map((e) => e.group);
-    const hit = this.ray(clientX, clientY).intersectObjects(groups, true)[0];
-    let o = hit?.object;
-    while (o && o.userData.id === undefined) o = o.parent;
-    if (o) return state.buildings.find((b) => b.id === o.userData.id);
+    const hit = this.ray(clientX, clientY).intersectObjects(this.batch.targets(), true)[0];
+    const id = hit ? this.batch.resolve(hit) : null;
+    if (id != null) {
+      const b = state.buildings.find((x) => x.id === id);
+      if (b) return b;
+    }
     const p = this.groundPoint(clientX, clientY);
     return p && state.buildings.find((b) => {
-      const d = BUILDINGS[b.type];
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       return p.x >= b.x && p.x < b.x + d.w && p.z >= b.z && p.z < b.z + d.h;
     });
   }
 
-  animate(dt, time, state, hour = 12) {
+  animate(dt, time, state) {
     const rainy = isRainy(state.month);
     // Downpours come and go during the rainy season.
     const pouring = rainy && Math.sin(time * 0.11) + Math.sin(time * 0.047) > 0.55;
@@ -620,28 +827,22 @@ export class World {
       if (this.rain.position.y < -6) this.rain.position.y = 0;
     }
     const k = 1 - Math.exp(-dt * 1.5);
-    const day = smooth(5, 7.5, hour) * (1 - smooth(17.5, 20, hour));
-    const twilight = Math.max(0, 1 - Math.min(Math.abs(hour - 6.3), Math.abs(hour - 18.3)) / 2.2);
-    const sunAngle = ((hour - 6) / 12) * Math.PI;
-    this.sun.position.set(-4 + Math.cos(sunAngle) * 22, Math.max(6, 30 * Math.sin(sunAngle) + 4), 40);
-    this.sun.intensity += ((pouring ? 1.3 : 2.5) * (0.1 + 0.9 * day) - this.sun.intensity) * k;
-    this.sun.color.set(twilight > 0.4 ? '#ffba7a' : day < 0.2 ? '#8098c8' : '#ffe6bd');
-    this.hemi.intensity += (0.38 + 1.52 * day - this.hemi.intensity) * k;
-    const sky = new THREE.Color('#1b2638')
-      .lerp(new THREE.Color(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc'), day)
-      .lerp(new THREE.Color('#e8a878'), twilight * 0.35);
-    this.scene.background.lerp(sky, k);
+    this.sun.intensity += ((pouring ? 1.3 : 2.5) - this.sun.intensity) * k;
+    // Cached colours: allocating one per frame was pure GC churn.
+    this.skyColor ??= new THREE.Color();
+    this.skyColor.set(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc');
+    this.scene.background.lerp(this.skyColor, k);
     this.scene.fog.color.copy(this.scene.background);
-    this.renderer.toneMappingExposure = 0.78 + day * 0.32;
-    for (const light of this.nightLights) light.intensity += ((1 - day) * 60 - light.intensity) * k;
-    const riverY = state.drought ? -0.14 : rainy ? 0.08 : -0.05;
-    this.water.position.y += (riverY - this.water.position.y) * k;
-    this.water.material.color.set(state.drought ? '#3c6b76' : rainy ? '#5f8c92' : '#4a8ea6');
+    if (this.waterRainy !== rainy) {
+      this.waterRainy = rainy;
+      this.water.position.y = rainy ? 0.07 : -0.05;
+      this.water.material.color.set(rainy ? '#5f8c92' : '#4a8ea6');
+    }
 
     this.smoke.forEach((p, i) => {
       const src = this.chimneys[i % Math.max(1, this.chimneys.length)];
-      p.sprite.visible = Boolean(src);
-      if (!src) return;
+      p.sprite.visible = i < this.smokeCap && Boolean(src);
+      if (!p.sprite.visible) return;
       p.t = (p.t + dt * 0.22) % 1;
       const low = src[1] < 1;
       const rise = low ? 1.1 : 2.4;
@@ -658,7 +859,17 @@ export class World {
     this.camera.position.z += cz - t.z;
     t.set(cx, 0, cz);
     this.controls.update();
+    // Shadow maps are re-rendered on a schedule: at 60 Hz that is every frame,
+    // on a phone a handful of times a second, which nobody notices and the GPU
+    // certainly does.
+    if (this.shadowHz > 0) {
+      this.shadowClock += dt;
+      const period = 1 / this.shadowHz;
+      if (this.shadowClock >= period) {
+        this.shadowClock = 0;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
-    return pouring;
   }
 }

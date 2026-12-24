@@ -4,12 +4,16 @@ import { BUILDINGS, ROAD_DEFS, isRainy, TRANSPORT } from './sim/data.js';
 import { World } from './render/scene.js';
 import { Agents } from './render/agents.js';
 import { Sound } from './render/audio.js';
+import { PerfGovernor, QUALITY, detectTier } from './render/perf.js';
 import { HUD } from './ui/hud.js';
 import { drawMinimap } from './ui/minimap.js';
 
 const SAVE_KEY = 'mmudzi-save';
 const SLOT_COUNT = 3;
 const slotKey = (n) => (n === 1 ? SAVE_KEY : `${SAVE_KEY}-${n}`);
+// v2: the first release stored the automatically chosen tier under the old
+// key, which would now be mistaken for a pinned choice and freeze quality.
+const QUALITY_KEY = 'mmudzi-quality-v2';
 const MONTH_SECONDS = 20;
 
 let state = sim.createGame('centre');
@@ -21,9 +25,38 @@ let started = false;
 let toast = { text: '', until: 0 };
 
 const stage = document.getElementById('stage');
+
+function storage(fn, fallback) {
+  try { return fn(); } catch { return fallback; }
+}
+
+// ---- adaptive quality -------------------------------------------------------
+// The game measures its own frame time and drops detail (resolution, shadows,
+// scenery, crowd size) rather than letting a weak device stutter or crash.
+// Phones start low: their core counts say nothing about a tile-based GPU.
+function deviceEnv() {
+  return {
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory,
+    devicePixelRatio: window.devicePixelRatio || 1,
+    userAgent: navigator.userAgent,
+    coarsePointer: window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false,
+    screenWidth: window.screen?.width ?? window.innerWidth,
+  };
+}
+
+// 'auto' in storage means the governor decides; a tier name means the player
+// pinned it by tapping the badge.
+const savedQuality = storage(() => localStorage.getItem(QUALITY_KEY), null);
+let pinned = savedQuality && QUALITY[savedQuality] ? savedQuality : null;
+const governor = new PerfGovernor({ tier: pinned ?? detectTier(deviceEnv()) });
+if (pinned) governor.pause();
+
 let world;
 try {
-  world = new World(stage);
+  // The tier also decides what can only be chosen once: antialiasing (phones
+  // must not pay for 4x MSAA) and how finely the ground and woodland are built.
+  world = new World(stage, governor.quality);
 } catch (err) {
   document.getElementById('hud').innerHTML = '<div id="modal"><div class="box dialog"><h2>3D graphics unavailable</h2><p>M’mudzi needs WebGL. Please enable hardware acceleration or try another browser.</p></div></div>';
   throw err;
@@ -31,10 +64,6 @@ try {
 const agents = new Agents(world);
 const sound = new Sound();
 const hud = new HUD(document.getElementById('hud'), { action, unlock: () => sound.unlock() });
-
-function storage(fn, fallback) {
-  try { return fn(); } catch { return fallback; }
-}
 const readSlot = (n) => storage(() => JSON.parse(localStorage.getItem(slotKey(n))), null);
 const hasSave = () => Array.from({ length: SLOT_COUNT }, (_, i) => i + 1)
   .some((n) => storage(() => Boolean(localStorage.getItem(slotKey(n))), false));
@@ -52,6 +81,50 @@ function save(quiet, slot = ui.slot) {
 function notify(text) {
   toast = { text, until: performance.now() + 2600 };
 }
+
+const badge = document.createElement('div');
+badge.id = 'perf';
+badge.title = 'Frames per second and graphics quality — tap to change';
+document.body.append(badge);
+
+function applyQuality(tier, quality) {
+  world.setQuality(quality);
+  agents.setLimits(quality);
+  badge.dataset.tier = tier;
+  badge.dataset.pinned = pinned ? '1' : '0';
+  refreshWorld();
+}
+governor.onChange(applyQuality);
+applyQuality(governor.tier, governor.quality);
+
+// Tapping the badge cycles automatic → high → medium → low → minimum → automatic,
+// so a player can force a setting when their phone disagrees with the governor.
+const CYCLE = [null, 'high', 'medium', 'low', 'minimum'];
+badge.addEventListener('click', () => {
+  pinned = CYCLE[(CYCLE.indexOf(pinned) + 1) % CYCLE.length];
+  if (pinned) {
+    governor.pin(pinned);
+    governor.pause();
+  } else {
+    governor.resume();
+    applyQuality(governor.tier, governor.quality);
+  }
+  badge.dataset.pinned = pinned ? '1' : '0';
+  storage(() => localStorage.setItem(QUALITY_KEY, pinned ?? 'auto'), null);
+  notify(pinned ? `Graphics fixed to ${pinned}` : 'Graphics set to automatic');
+});
+
+// A lost context (GPU reset, driver hiccup) should recover instead of freezing.
+world.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  governor.pause();
+  notify('Graphics context lost — recovering');
+});
+world.renderer.domElement.addEventListener('webglcontextrestored', () => {
+  if (!pinned) governor.resume();
+  world.resize();
+  refreshWorld();
+});
 
 function begin(next, slot = ui.slot) {
   state = next;
@@ -203,7 +276,7 @@ function ghostTile() {
   if (!ui.placing || !ui.hover) return null;
   const p = world.groundPoint(ui.hover.x, ui.hover.y);
   if (!p) return null;
-  const d = BUILDINGS[ui.placing] || ROAD_DEFS[ui.placing];
+  const d = sim.buildingDef(ui.placing) || ROAD_DEFS[ui.placing];
   return { x: Math.round(p.x - d.w / 2), z: Math.round(p.z - d.h / 2) };
 }
 
@@ -228,6 +301,14 @@ canvas.addEventListener('pointerdown', (e) => {
   down = { x: e.clientX, y: e.clientY, button: e.button, painted: new Set(), snapped: false, dragged: false };
 });
 canvas.addEventListener('pointermove', (e) => {
+  ui.hover = { x: e.clientX, y: e.clientY };
+  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) dragPaint(e);
+});
+// A release without a matching press on the canvas (or after a pan) must not
+// count as a click, so the pending press is always cleared.
+canvas.addEventListener('pointercancel', () => { down = null; });
+canvas.addEventListener('pointerup', (e) => {
+  if (!down) return;
   ui.hover = { x: e.clientX, y: e.clientY };
   if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) dragPaint(e);
 });
@@ -315,13 +396,19 @@ window.addEventListener('keydown', (e) => {
   }
   draw();
 });
-window.addEventListener('resize', () => world.resize());
+window.addEventListener('resize', () => {
+  world.resize();
+  hud.refreshLayout();
+});
 
-function draw() {
+// `withHud` is false on frames where only the ghost/tip need refreshing: the
+// full HUD rebuild is throttled so placing a building stays at frame rate.
+function draw(withHud = true) {
+  if (ui.placing && !sim.buildingDef(ui.placing) && !ROAD_DEFS[ui.placing]) ui.placing = null; // stale or unknown type
   let tip = '';
   const tile = ghostTile();
   if (ui.placing) {
-    const d = BUILDINGS[ui.placing] || ROAD_DEFS[ui.placing];
+    const d = sim.buildingDef(ui.placing) || ROAD_DEFS[ui.placing];
     const place = tile ? sim.placementCheck(state, ui.placing, tile.x, tile.z) : { ok: false };
     const funds = sim.placementCost(state, ui.placing);
     world.showGhost(ui.placing, tile?.x ?? null, tile?.z ?? null, place.ok && funds.ok);
@@ -336,21 +423,31 @@ function draw() {
   ui.tip = tip;
   if (ui.selection?.id && !state.buildings.some((b) => b.id === ui.selection.id)) ui.selection = null;
   world.showSelection(ui.selection?.id ? state.buildings.find((b) => b.id === ui.selection.id) : null);
-  hud.update(state, ui);
+  if (withHud) hud.update(state, ui);
+  else hud.updateTip(ui.tip);
 }
 
 function viewCorners() {
-  const r = canvas.getBoundingClientRect();
+  const r = world.viewRect ?? canvas.getBoundingClientRect();
+  // groundPoint reuses one vector, so each corner is copied immediately.
   return [[0.02, 0.2], [0.98, 0.2], [0.98, 0.98], [0.02, 0.98]]
-    .map(([x, y]) => world.groundPoint(r.left + r.width * x, r.top + r.height * y))
+    .map(([x, y]) => {
+      const p = world.groundPoint(r.left + r.width * x, r.top + r.height * y);
+      return p ? { x: p.x, z: p.z } : null;
+    })
     .filter(Boolean);
 }
 
 let last = performance.now();
 let time = 0;
 let sinceHud = 1;
+let sinceMap = 1;
+let sinceBadge = 0;
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  // The governor sees the real frame time; the simulation gets a clamped one so
+  // a long stall cannot teleport everybody across the map.
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.1, raw);
   last = now;
   time += dt;
   const speed = started && hud.$('#modal').hidden ? ui.speed : 0;
@@ -373,20 +470,31 @@ function frame(now) {
   const lively = started ? (ui.speed === 0 ? 0 : 1 + (ui.speed - 1) * 0.35) : 0.6;
   const mud = isRainy(state.month) ? TRANSPORT[state.transport].mud : 1;
   agents.update(dt, lively, mud);
-  const pouring = world.animate(dt, time, state, agents.hour);
-  const mills = state.buildings.some((b) => b.type === 'chigayo' && b.progress >= 1 && !b.broken && (state.power || state.fuel > 0));
-  sound.update(dt, { hour: agents.hour, pouring, rainy: isRainy(state.month), mills, paused: speed === 0 });
-  sinceHud += dt;
-  if (sinceHud > 0.2 || ui.placing) {
-    sinceHud = 0;
-    draw();
-    drawMinimap(minimap, state, viewCorners(), ui.mapMode);
+  world.animate(dt, time, state);
+  governor.sample(raw);
+  sinceBadge += dt;
+  if (sinceBadge > 0.5) {
+    sinceBadge = 0;
+    const used = world.renderer.info.render;
+    badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}${pinned ? '*' : ''}`
+      + ` · ${used.calls} draws · ${Math.round(used.triangles / 1000)}k tris`;
   }
+  sinceHud += dt;
+  const hudDue = sinceHud > 0.3;
+  if (hudDue) sinceHud = 0;
+  sinceMap += dt;
+  const mapDue = sinceMap > 0.6;
+  if (mapDue) sinceMap = 0;
+  if (hudDue || ui.placing) draw(hudDue);
+  if (mapDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
   requestAnimationFrame(frame);
 }
 
 refreshWorld();
-ui.selection = { id: state.buildings.find((b) => b.type === 'chigayo').id };
+const opening = state.buildings.find((b) => b.type === 'chigayo')
+  ?? state.buildings.find((b) => b.progress >= 1)
+  ?? state.buildings[0];
+ui.selection = opening ? { id: opening.id } : null;
 hud.showMenu(hasSave(), false, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)));
 draw();
 requestAnimationFrame(frame);
