@@ -111,7 +111,15 @@ function shop(k, color, awning) {
   clutter(k, 2.2, 2.4, 4);
 }
 
+// Sign materials are cached by their text and colours: a market street full of
+// the same shop front then shares one canvas texture (and one GPU upload)
+// instead of allocating a fresh 512px canvas for every building placed.
+const signMaterials = new Map();
+
 function sign(text, w, h, bg, fg) {
+  const key = `${text}|${w}x${h}|${bg}|${fg}`;
+  const cached = signMaterials.get(key);
+  if (cached) return new THREE.Mesh(new THREE.PlaneGeometry(w, h), cached);
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = Math.round((512 * h) / w);
@@ -130,7 +138,9 @@ function sign(text, w, h, bg, fg) {
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
-  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshLambertMaterial({ map }));
+  const material = new THREE.MeshLambertMaterial({ map });
+  signMaterials.set(key, material);
+  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), material);
 }
 
 const addSign = (group, args, x, y, z) => {

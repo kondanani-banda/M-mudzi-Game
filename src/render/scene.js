@@ -6,7 +6,8 @@ import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
 import { Kit, MATERIAL, reseed, rnd } from './kit.js';
-import { createModel, cropMesh, disposeModel } from './models.js';
+import { BuildingBatch } from './batch.js';
+import { createModel, cropMesh } from './models.js';
 
 const smooth = (a, b, v) => {
   const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
@@ -30,6 +31,10 @@ function noise(x, z) {
 
 const riverDist = (x, z) => distToPolyline(x, z, RIVER);
 const roadDist = (x, z) => Math.min(...ROADS.map((r) => distToPolyline(x, z, r)));
+
+// Buildings are batched per map chunk (see render/batch.js).
+const CHUNK_W = MAP_W / 4;
+const CHUNK_H = MAP_H / 4;
 
 export function heightAt(x, z) {
   let h = 0;
@@ -108,7 +113,8 @@ export class World {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     // 1.5x is indistinguishable from 1.75x on this art style and cuts the
     // number of shaded pixels by a quarter.
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.pixelRatio = Math.min(window.devicePixelRatio, 1.5);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -136,11 +142,15 @@ export class World {
     this.sun.shadow.normalBias = 0.03;
     this.scene.add(this.hemi, this.sun, this.sun.target);
 
-    this.buildings = new Map();
+    // Buildings are merged into one mesh per map chunk, so a town of hundreds
+    // of huts costs a handful of draw calls instead of one per hut.
+    this.batch = new BuildingBatch(this.scene, CHUNK_W, CHUNK_H);
+    this.crops = new Map(); // field id -> InstancedMesh
     this.raycaster = new THREE.Raycaster();
     this.smoke = [];
     this.wet = null;
     this.layoutKey = '';
+    this.quality = null;
     this.makeTerrain();
     this.makeRiver();
     this.makeMountains();
@@ -171,6 +181,49 @@ export class World {
     const offset = this.camera.position.clone().sub(this.controls.target);
     offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
     this.camera.position.copy(this.controls.target).add(offset);
+  }
+
+  // Applies a quality tier: render resolution, shadow budget, how much scenery
+  // and rain is drawn. Called by the frame-time governor as the device copes.
+  setQuality(q) {
+    if (!q) return;
+    const previous = this.quality;
+    this.quality = q;
+    const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
+    if (ratio !== this.pixelRatio) {
+      this.pixelRatio = ratio;
+      this.renderer.setPixelRatio(ratio);
+      this.resize();
+    }
+    if (q.shadows !== this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.enabled = q.shadows;
+      this.sun.castShadow = q.shadows;
+      // Toggling shadows changes every program's defines.
+      this.scene.traverse((o) => {
+        if (!o.material) return;
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.needsUpdate = true;
+      });
+    }
+    const size = q.shadows ? q.shadowSize : 0;
+    if (size && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    if (q.vegetation !== previous?.vegetation) {
+      for (const { list, mesh } of this.vegetation) this.thinVegetation(list, mesh, q.vegetation);
+    }
+    const drops = Math.max(120, Math.round(2600 * q.rain));
+    this.rain.geometry.setDrawRange(0, drops * 2);
+  }
+
+  thinVegetation(list, mesh, factor) {
+    if (factor >= 1) {
+      mesh.count = list.length;
+      return;
+    }
+    // Instances are in random order, so the first N are spread over the map.
+    mesh.count = Math.max(1, Math.round(list.length * factor));
   }
 
   resize() {
@@ -491,17 +544,14 @@ export class World {
     for (const b of state.buildings) {
       seen.add(b.id);
       const def = BUILDINGS[b.type];
+      // Construction progress only matters at quarter steps: rebuilding on every
+      // tick of the bar would re-merge the chunk over and over.
       const key = `${b.type}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
-      let entry = this.buildings.get(b.id);
-      if (!entry || entry.key !== key) {
-        if (entry) this.remove(entry);
+      if (!this.batch.has(b.id, key, b)) {
         const group = createModel(b);
-        group.position.set(b.x + def.w / 2, 0, b.z + def.h / 2);
-        this.scene.add(group);
-        entry = { group, key };
-        this.buildings.set(b.id, entry);
+        this.batch.set(b.id, key, b, group, b.x + def.w / 2, b.z + def.h / 2);
       }
-      if (b.type === 'field') this.syncCrop(entry, b);
+      if (b.type === 'field') this.syncCrop(b);
       if (b.progress >= 1) {
         const at = (x, y, z) => this.chimneys.push([b.x + def.w / 2 + x, y, b.z + def.h / 2 + z]);
         if (b.type === 'kiln' && !rainy) { at(-1.0, 2.0, -0.5); at(0.1, 2.0, -0.5); }
@@ -509,12 +559,20 @@ export class World {
         if (b.type === 'factory') at(2.4, 3.5, -1.9);
       }
     }
-    for (const [id, entry] of this.buildings) {
-      if (!seen.has(id)) {
-        this.remove(entry);
-        this.buildings.delete(id);
+    let removed = false;
+    for (const id of [...this.batch.ids()]) {
+      if (seen.has(id)) continue;
+      this.batch.remove(id);
+      const crop = this.crops.get(id);
+      if (crop) {
+        this.scene.remove(crop);
+        crop.geometry.dispose();
+        crop.dispose();
+        this.crops.delete(id);
       }
+      removed = true;
     }
+    if (removed || this.batch.dirty.size) this.batch.flush();
     const layout = `${state.buildings.map((b) => b.id).join()}|${Math.round(state.forest / 4)}`;
     if (layout !== this.layoutKey) {
       this.layoutKey = layout;
@@ -522,39 +580,47 @@ export class World {
     }
   }
 
-  syncCrop(entry, b) {
+  syncCrop(b) {
+    const def = BUILDINGS.field;
     const stage = b.planted && b.progress >= 1 ? Math.round(b.growth * 10) / 10 : 0;
     const key = `${b.crop}:${stage}`;
-    if (entry.cropKey === key) return;
-    entry.cropKey = key;
-    if (entry.crops) {
-      entry.group.remove(entry.crops);
-      entry.crops.dispose();
-      entry.crops = null;
+    let mesh = this.crops.get(b.id);
+    if (mesh && mesh.userData.key === key) return;
+    if (mesh) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.dispose();
+      this.crops.delete(b.id);
+      mesh = null;
     }
     if (!stage) return;
-    const mesh = cropMesh(b.crop, BUILDINGS.field, MATERIAL);
+    mesh = cropMesh(b.crop, def, MATERIAL);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
+    const axis = new THREE.Vector3(0, 1, 0);
+    const pos = new THREE.Vector3();
+    const scale = new THREE.Vector3();
     const s = 0.35 + stage * 0.75;
     mesh.userData.spots.forEach(([x, z], i) => {
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), hash(x, z) * 6);
+      q.setFromAxisAngle(axis, hash(x, z) * 6);
       const v = s * (0.85 + hash(z, x) * 0.3);
-      m.compose(new THREE.Vector3(x, 0.07, z), q, new THREE.Vector3(v, v, v));
+      m.compose(pos.set(x, 0.07, z), q, scale.set(v, v, v));
       mesh.setMatrixAt(i, m);
     });
-    entry.crops = mesh;
-    entry.group.add(mesh);
-  }
-
-  remove(entry) {
-    this.scene.remove(entry.group);
-    disposeModel(entry.group);
+    mesh.userData.key = key;
+    mesh.position.set(b.x + def.w / 2, 0, b.z + def.h / 2);
+    this.scene.add(mesh);
+    this.crops.set(b.id, mesh);
   }
 
   clear() {
-    for (const entry of this.buildings.values()) this.remove(entry);
-    this.buildings.clear();
+    this.batch.clear();
+    for (const mesh of this.crops.values()) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.dispose();
+    }
+    this.crops.clear();
     this.layoutKey = '';
     this.wet = null;
   }
@@ -578,11 +644,12 @@ export class World {
   }
 
   pickBuilding(clientX, clientY, state) {
-    const groups = [...this.buildings.values()].map((e) => e.group);
-    const hit = this.ray(clientX, clientY).intersectObjects(groups, true)[0];
-    let o = hit?.object;
-    while (o && o.userData.id === undefined) o = o.parent;
-    if (o) return state.buildings.find((b) => b.id === o.userData.id);
+    const hit = this.ray(clientX, clientY).intersectObjects(this.batch.targets(), true)[0];
+    const id = hit ? this.batch.resolve(hit) : null;
+    if (id != null) {
+      const b = state.buildings.find((x) => x.id === id);
+      if (b) return b;
+    }
     const p = this.groundPoint(clientX, clientY);
     return p && state.buildings.find((b) => {
       const d = BUILDINGS[b.type];

@@ -1,8 +1,13 @@
 // Villagers with daily routines, livestock and road traffic.
+//
+// Villagers and animals are drawn as instanced meshes: one draw call (and one
+// shadow cast) per appearance variant instead of one per person, so a busy
+// village stays cheap to render. Their transforms are written into the instance
+// matrices each frame.
 import * as THREE from 'three';
 import { BUILDINGS } from '../sim/data.js';
 import { MAP_H, MAP_W, ROADS, T, terrainAt } from '../sim/map.js';
-import { Kit, reseed, rnd } from './kit.js';
+import { Kit, MATERIAL, reseed, rnd } from './kit.js';
 
 const FIRST = ['Chikondi', 'Thokozani', 'Mphatso', 'Tadala', 'Kondwani', 'Yamikani', 'Chimwemwe', 'Takondwa', 'Limbani', 'Alinafe', 'Dalitso', 'Temwa', 'Pemphero', 'Zikomo', 'Mayamiko', 'Lusayo'];
 const LAST = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe', 'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo'];
@@ -11,13 +16,28 @@ const CLOTH = ['#c0392b', '#2e6fb5', '#e3a21f', '#2f8a4c', '#8e3f8a', '#d96a2b',
 // A full day lasts this many seconds at normal speed.
 export const DAY_SECONDS = 48;
 
+// Appearance variants. Every villager is one of these, so the crowd costs this
+// many draw calls no matter how many people live in the village.
+const VILLAGER_VARIANTS = 12;
+const MAX_VILLAGERS = 130;
+const ANIMAL_COLOURS = 3;
+const MAX_ANIMALS = 44;
+
 // Segment lengths of each road, so traffic does not rebuild them every frame.
 const ROAD_METRICS = ROADS.map((line) => {
   const lengths = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
   return { lengths, total: lengths.reduce((a, b) => a + b, 0) };
 });
 
-function person(seed, child) {
+const _matrix = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _pos = new THREE.Vector3();
+const _scale = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+
+// Geometry for one villager look; the child variant is a full-size adult that
+// the instance matrix shrinks.
+function personGeometry(seed, child) {
   reseed(seed * 17 + 3);
   const k = new Kit();
   const cloth = CLOTH[Math.floor(rnd() * CLOTH.length)];
@@ -31,9 +51,24 @@ function person(seed, child) {
   for (const x of [-0.105, 0.105]) k.box(x, 0.28, 0, 0.035, 0.2, 0.045, skin);
   const load = rnd();
   if (!child && load < 0.16) k.cyl(0, 0.66, 0, 0.09, 0.07, 0.14, '#e2b21c', 8);
-  const mesh = k.mesh();
-  mesh.scale.setScalar(child ? 0.9 : 1.3);
-  return mesh;
+  return k.geometry();
+}
+
+function animalGeometry(kind, colour) {
+  reseed(colour * 41 + 7);
+  const k = new Kit();
+  if (kind === 'goat') {
+    const c = ['#d8cbb4', '#4a3222', '#94704e'][colour % ANIMAL_COLOURS];
+    k.box(0, 0.12, 0, 0.27, 0.14, 0.12, c);
+    k.box(0.16, 0.22, 0, 0.1, 0.11, 0.08, c);
+    for (const x of [-0.09, 0.09]) for (const z of [-0.04, 0.04]) k.box(x, 0, z, 0.028, 0.13, 0.028, c);
+  } else {
+    const c = ['#f1ead9', '#8a3b1e', '#2d2420'][colour % ANIMAL_COLOURS];
+    k.ball(0, 0.09, 0, 0.065, c);
+    k.ball(0.055, 0.15, 0, 0.035, c);
+    k.box(0.095, 0.14, 0, 0.03, 0.015, 0.015, '#e0a020');
+  }
+  return k.geometry();
 }
 
 function vehicle(kind) {
@@ -78,23 +113,6 @@ function vehicle(kind) {
     k.rod([0.05, 0.3, 0], [0.55, 0.35, 0], 0.025, '#6e4a2c');
   }
   return k.mesh();
-}
-
-function animal(kind, seed) {
-  reseed(seed * 41);
-  const k = new Kit();
-  if (kind === 'goat') {
-    const c = ['#d8cbb4', '#4a3222', '#94704e'][seed % 3];
-    k.box(0, 0.12, 0, 0.27, 0.14, 0.12, c);
-    k.box(0.16, 0.22, 0, 0.1, 0.11, 0.08, c);
-    for (const x of [-0.09, 0.09]) for (const z of [-0.04, 0.04]) k.box(x, 0, z, 0.028, 0.13, 0.028, c);
-  } else {
-    const c = ['#f1ead9', '#8a3b1e', '#2d2420'][seed % 3];
-    k.ball(0, 0.09, 0, 0.065, c);
-    k.ball(0.055, 0.15, 0, 0.035, c);
-    k.box(0.095, 0.14, 0, 0.03, 0.015, 0.015, '#e0a020');
-  }
-  return k.mesh(false);
 }
 
 // A* over the tile grid; roads are preferred and buildings avoided.
@@ -185,6 +203,75 @@ export function findPath(blocked, from, to) {
   return path;
 }
 
+// A pool of instanced meshes: one per appearance variant, each holding the
+// members assigned to it. Slots are kept dense so `count` can drive rendering.
+class InstancePool {
+  constructor(group, capacity, geometryFor) {
+    this.group = group;
+    this.capacity = capacity;
+    this.geometryFor = geometryFor;
+    this.sets = [];
+  }
+
+  set(variant) {
+    let entry = this.sets[variant];
+    if (!entry) {
+      const mesh = new THREE.InstancedMesh(this.geometryFor(variant), MATERIAL, this.capacity);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      // Instances move every frame; a cached bounding sphere would cull them.
+      mesh.frustumCulled = false;
+      mesh.count = 0;
+      mesh.userData.variant = variant;
+      this.group.add(mesh);
+      entry = { mesh, members: [] };
+      this.sets[variant] = entry;
+    }
+    return entry;
+  }
+
+  add(variant, member) {
+    const entry = this.set(variant);
+    member.variant = variant;
+    member.slot = entry.members.length;
+    entry.members.push(member);
+    entry.mesh.count = entry.members.length;
+    return member;
+  }
+
+  remove(member) {
+    const entry = this.sets[member.variant];
+    if (!entry) return;
+    const last = entry.members.pop();
+    if (last && last !== member) {
+      entry.members[member.slot] = last;
+      last.slot = member.slot;
+    }
+    entry.mesh.count = entry.members.length;
+  }
+
+  at(mesh, instanceId) {
+    const entry = this.sets[mesh.userData.variant];
+    return entry ? entry.members[instanceId] ?? null : null;
+  }
+
+  meshes(out = []) {
+    for (const entry of this.sets) if (entry && entry.mesh.count) out.push(entry.mesh);
+    return out;
+  }
+
+  dispose() {
+    for (const entry of this.sets) {
+      if (!entry) continue;
+      this.group.remove(entry.mesh);
+      entry.mesh.geometry.dispose();
+      entry.mesh.dispose();
+    }
+    this.sets = [];
+  }
+}
+
 export class Agents {
   constructor(world) {
     this.world = world;
@@ -193,8 +280,11 @@ export class Agents {
     this.villagers = [];
     this.traffic = [];
     this.animals = [];
+    this.people = new InstancePool(this.group, MAX_VILLAGERS, (vi) => personGeometry(vi + 1, vi % 4 === 3));
+    this.wild = new InstancePool(this.group, MAX_ANIMALS, (vi) => animalGeometry(vi < ANIMAL_COLOURS ? 'goat' : 'chicken', vi % ANIMAL_COLOURS));
     this.clock = DAY_SECONDS * 0.3;
-    this.key = '';
+    this.keys = { layout: '', fleet: '', pop: -1 };
+    this.limits = { villagers: MAX_VILLAGERS, animals: MAX_ANIMALS };
     this.places = null;
     this.blocked = new Set();
   }
@@ -205,16 +295,15 @@ export class Agents {
 
   reset() {
     this.clearAgents();
-    this.group.clear();
     this.villagers = [];
     this.traffic = [];
     this.animals = [];
-    this.key = '';
+    this.keys = { layout: '', fleet: '', pop: -1 };
     this.places = null;
     this.blocked = new Set();
   }
 
-  // Meshes are merged per agent, so their geometries must be released by hand.
+  // Meshes are merged per vehicle, so their geometries must be released by hand.
   discard(mesh) {
     if (!mesh) return;
     this.group.remove(mesh);
@@ -222,9 +311,23 @@ export class Agents {
   }
 
   clearAgents() {
-    for (const v of this.villagers) this.discard(v.mesh);
+    this.people.dispose();
+    this.wild.dispose();
     for (const t of this.traffic) this.discard(t.mesh);
-    for (const a of this.animals) this.discard(a.mesh);
+    this.traffic = [];
+    this.villagers = [];
+    this.animals = [];
+  }
+
+  // Caps how many people and animals are drawn, so a weak device can keep the
+  // frame rate up without the village emptying out.
+  setLimits({ villagers = MAX_VILLAGERS, animals = MAX_ANIMALS } = {}) {
+    this.limits = {
+      villagers: Math.max(4, Math.min(MAX_VILLAGERS, Math.round(villagers))),
+      animals: Math.max(0, Math.min(MAX_ANIMALS, Math.round(animals))),
+    };
+    // Force the next sync to re-count the crowd and the livestock.
+    this.keys = { layout: '', fleet: this.keys.fleet, pop: -1 };
   }
 
   // A spot just outside a building's front, or inside it for open areas.
@@ -235,58 +338,45 @@ export class Agents {
     return [b.x + 0.3 + Math.random() * (d.w - 0.6), b.z + d.h + 0.1 + Math.random() * 0.6];
   }
 
+  // Reconciles the crowd with the town. Three separate keys so placing a
+  // building does not rebuild traffic, and growth does not rebuild the paths.
   sync(state) {
-    const key = `${state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}${b.broken ? 'x' : ''}`).join()}`
-      + `|${state.transport}|${state.plough}|${state.tier}|${Math.round(state.pop / 25)}`;
-    if (key === this.key) return;
-    this.key = key;
+    const layout = state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}${b.broken ? 'x' : ''}`).join();
+    const fleet = `${state.transport}|${state.plough}|${state.tier}`;
+    const pop = Math.round(state.pop / 25);
+    const layoutChanged = layout !== this.keys.layout;
+    const fleetChanged = fleet !== this.keys.fleet;
+    const popChanged = pop !== this.keys.pop;
+    if (!layoutChanged && !fleetChanged && !popChanged) return;
+    this.keys = { layout, fleet, pop };
+
     const ready = state.buildings.filter((b) => b.progress >= 1);
     const of = (...types) => ready.filter((b) => types.includes(b.type));
-    this.places = {
-      home: of('hut', 'brickhouse', 'townblock'),
-      // Nobody queues at a pump that has broken down.
-      water: of('borehole', 'well', 'solarpump', 'kiosk').filter((b) => !b.broken),
-      field: of('field', 'kraal', 'woodlot'),
-      market: of('stalls', 'market', 'golosale', 'tailor', 'bikeshop', 'chigayo', 'depot'),
-      school: of('school', 'brickschool', 'secondary'),
-    };
-    this.blocked = new Set();
-    for (const b of state.buildings) {
-      if (['field', 'stalls', 'woodlot', 'market'].includes(b.type)) continue;
-      const d = BUILDINGS[b.type];
-      for (let z = b.z; z < b.z + d.h; z++) for (let x = b.x; x < b.x + d.w; x++) this.blocked.add(z * MAP_W + x);
+    if (layoutChanged) {
+      this.places = {
+        home: of('hut', 'brickhouse', 'townblock'),
+        // Nobody queues at a pump that has broken down.
+        water: of('borehole', 'well', 'solarpump', 'kiosk').filter((b) => !b.broken),
+        field: of('field', 'kraal', 'woodlot'),
+        market: of('stalls', 'market', 'golosale', 'tailor', 'bikeshop', 'chigayo', 'depot'),
+        school: of('school', 'brickschool', 'secondary'),
+      };
+      const blocked = new Set();
+      for (const b of state.buildings) {
+        if (['field', 'stalls', 'woodlot', 'market'].includes(b.type)) continue;
+        const d = BUILDINGS[b.type];
+        for (let z = b.z; z < b.z + d.h; z++) for (let x = b.x; x < b.x + d.w; x++) blocked.add(z * MAP_W + x);
+      }
+      this.blocked = blocked;
     }
 
-    const target = Math.min(130, Math.round(20 + state.pop / 16));
+    const target = Math.min(this.limits.villagers, Math.round(20 + state.pop / 16));
     while (this.villagers.length < target) this.spawn(this.villagers.length);
-    while (this.villagers.length > target) this.discard(this.villagers.pop().mesh);
+    while (this.villagers.length > target) this.people.remove(this.villagers.pop());
 
-    const wanted = ['bicycle', 'bicycle'];
-    if (state.transport >= 1) wanted.push('bicycle', 'bicycle');
-    if (state.transport >= 2) wanted.push('motorbike', 'motorbike');
-    if (state.transport >= 3) wanted.push('matola', 'matola');
-    if (state.transport >= 4) wanted.push('truck', 'truck');
-    if (state.plough >= 1 || state.tier >= 2) wanted.push('oxcart');
-    for (const t of this.traffic) this.discard(t.mesh);
-    this.traffic = wanted.map((kind, i) => {
-      const mesh = vehicle(kind);
-      this.group.add(mesh);
-      const speed = { bicycle: 1.5, motorbike: 3, matola: 3.2, truck: 2.4, oxcart: 0.6 }[kind];
-      return { mesh, road: i % 2, t: ((i * 0.37) % 1), dir: i % 3 ? 1 : -1, speed };
-    });
+    if (fleetChanged || !this.traffic.length) this.makeFleet(state);
 
-    for (const a of this.animals) this.discard(a.mesh);
-    this.animals = [];
-    const yards = of('hut', 'kraal', 'crib');
-    for (let i = 0; i < Math.min(44, yards.length * 3); i++) {
-      const home = yards[i % yards.length];
-      const kind = home.type === 'kraal' || i % 5 === 0 ? 'goat' : 'chicken';
-      const mesh = animal(kind, i);
-      const [x, z] = this.spot(home);
-      mesh.position.set(x, 0, z);
-      this.group.add(mesh);
-      this.animals.push({ mesh, home: [x, z], to: [x, z], wait: Math.random() * 3 });
-    }
+    if (layoutChanged) this.makeAnimals(of('hut', 'kraal', 'crib'));
 
     // Re-home villagers whose compound has been demolished, so nobody keeps
     // walking to a house that no longer exists.
@@ -300,21 +390,70 @@ export class Agents {
     });
   }
 
+  makeFleet(state) {
+    for (const t of this.traffic) this.discard(t.mesh);
+    const wanted = ['bicycle', 'bicycle'];
+    if (state.transport >= 1) wanted.push('bicycle', 'bicycle');
+    if (state.transport >= 2) wanted.push('motorbike', 'motorbike');
+    if (state.transport >= 3) wanted.push('matola', 'matola');
+    if (state.transport >= 4) wanted.push('truck', 'truck');
+    if (state.plough >= 1 || state.tier >= 2) wanted.push('oxcart');
+    this.traffic = wanted.map((kind, i) => {
+      const mesh = vehicle(kind);
+      this.group.add(mesh);
+      const speed = { bicycle: 1.5, motorbike: 3, matola: 3.2, truck: 2.4, oxcart: 0.6 }[kind];
+      return { mesh, road: i % 2, t: ((i * 0.37) % 1), dir: i % 3 ? 1 : -1, speed };
+    });
+  }
+
+  // Keeps the live animals with their own yards; only lost yards lose stock, so
+  // placing a hut does not teleport the whole flock.
+  makeAnimals(yards) {
+    const alive = new Set(yards.map((b) => b.id));
+    for (let i = this.animals.length - 1; i >= 0; i--) {
+      if (alive.has(this.animals[i].yardId)) continue;
+      this.wild.remove(this.animals[i]);
+      this.animals.splice(i, 1);
+    }
+    const wanted = Math.min(this.limits.animals, yards.length * 3);
+    while (this.animals.length > wanted) this.wild.remove(this.animals.pop());
+    while (yards.length && this.animals.length < wanted) {
+      const home = yards[this.animals.length % yards.length];
+      const a = this.stock(home, this.animals.length);
+      a.yardId = home.id;
+      this.animals.push(this.wild.add(a.variant, a));
+    }
+  }
+
+  stock(home, i) {
+    const kind = home.type === 'kraal' || i % 5 === 0 ? 'goat' : 'chicken';
+    const a = { variant: (kind === 'goat' ? 0 : ANIMAL_COLOURS) + (i % ANIMAL_COLOURS) };
+    this.placeAnimal(a, home);
+    return a;
+  }
+
+  placeAnimal(a, home) {
+    const [x, z] = this.spot(home);
+    a.pos = [x, z];
+    a.home = [x, z];
+    a.to = [x, z];
+    a.wait = Math.random() * 3;
+    a.face = 0;
+  }
+
   spawn(i) {
-    const child = i % 4 === 3;
-    const mesh = person(i + 1, child);
+    const variant = i % VILLAGER_VARIANTS;
+    const child = variant % 4 === 3;
     const homes = this.places.home;
     const home = homes.length ? homes[i % homes.length] : null;
     const pos = home ? this.spot(home) : [28, 28];
-    mesh.position.set(pos[0], 0, pos[1]);
-    mesh.userData.villager = i;
-    this.group.add(mesh);
-    this.villagers.push({
-      mesh, child, home, pos, path: [], wait: Math.random() * 3, step: 0,
+    const v = {
+      child, home, pos, path: [], wait: Math.random() * 3, step: 0, face: 0, bob: 0,
       name: `${FIRST[(i * 7) % FIRST.length]} ${LAST[(i * 5) % LAST.length]}`,
       age: child ? 6 + (i % 9) : 18 + ((i * 13) % 45),
       activity: 'At home', speed: 1.1 + Math.random() * 0.5,
-    });
+    };
+    this.villagers.push(this.people.add(variant, v));
   }
 
   // Daily schedule: water at dawn, fields or school, market, then home.
@@ -345,17 +484,22 @@ export class Agents {
   }
 
   pick(raycaster) {
-    const hit = raycaster.intersectObjects(this.villagers.map((v) => v.mesh), false)[0];
-    return hit ? this.villagers[hit.object.userData.villager] : null;
+    const meshes = this.people.meshes();
+    if (!meshes.length) return null;
+    // Instances move every frame, so refresh the spheres before testing.
+    for (const m of meshes) m.computeBoundingSphere();
+    const hit = raycaster.intersectObjects(meshes, false)[0];
+    return hit ? this.people.at(hit.object, hit.instanceId) : null;
   }
 
   update(dt, speedFactor, mud) {
     this.clock += dt * speedFactor;
     const move = dt * speedFactor;
     let planned = 0;
+    const night = this.hour >= 21 || this.hour < 5;
+    const people = this.people.sets;
     this.villagers.forEach((v, i) => {
-      const night = this.hour >= 21 || this.hour < 5;
-      v.mesh.visible = !(night && !v.path.length);
+      const hidden = night && !v.path.length;
       if (!v.path.length) {
         v.wait -= move;
         if (v.wait <= 0 && planned < 2) {
@@ -365,21 +509,28 @@ export class Agents {
         } else if (v.child && /football|school/.test(v.activity)) {
           v.path = [[v.pos[0] + (Math.random() - 0.5) * 1.6, v.pos[1] + Math.random() * 0.8 - 0.3]];
         }
-        return;
-      }
-      const [tx, tz] = v.path[0];
-      const dx = tx - v.pos[0];
-      const dz = tz - v.pos[1];
-      const d = Math.hypot(dx, dz);
-      const step = v.speed * mud * move;
-      if (d <= step) {
-        v.pos = v.path.shift();
       } else {
-        v.pos = [v.pos[0] + (dx / d) * step, v.pos[1] + (dz / d) * step];
-        v.mesh.rotation.y = Math.atan2(dx, dz);
+        const [tx, tz] = v.path[0];
+        const dx = tx - v.pos[0];
+        const dz = tz - v.pos[1];
+        const d = Math.hypot(dx, dz);
+        const step = v.speed * mud * move;
+        if (d <= step) {
+          v.pos = v.path.shift();
+        } else {
+          v.pos = [v.pos[0] + (dx / d) * step, v.pos[1] + (dz / d) * step];
+          v.face = Math.atan2(dx, dz);
+        }
+        v.step += step * 9;
+        v.bob = Math.abs(Math.sin(v.step)) * 0.04;
       }
-      v.step += step * 9;
-      v.mesh.position.set(v.pos[0], Math.abs(Math.sin(v.step)) * 0.04, v.pos[1]);
+      const entry = people[v.variant];
+      if (!entry) return;
+      const s = hidden ? 0 : (v.child ? 0.9 : 1.3);
+      _quat.setFromAxisAngle(_up, v.face);
+      _matrix.compose(_pos.set(v.pos[0], v.bob, v.pos[1]), _quat, _scale.set(s, s, s));
+      entry.mesh.setMatrixAt(v.slot, _matrix);
+      entry.mesh.instanceMatrix.needsUpdate = true;
     });
 
     for (const t of this.traffic) {
@@ -404,14 +555,20 @@ export class Agents {
         a.wait = 1 + Math.random() * 5;
         a.to = [a.home[0] + (Math.random() - 0.5) * 2, a.home[1] + Math.random() - 0.3];
       }
-      const dx = a.to[0] - a.mesh.position.x;
-      const dz = a.to[1] - a.mesh.position.z;
+      const dx = a.to[0] - a.pos[0];
+      const dz = a.to[1] - a.pos[1];
       const d = Math.hypot(dx, dz);
       if (d > 0.05) {
         const step = Math.min(d, 0.5 * move);
-        a.mesh.position.x += (dx / d) * step;
-        a.mesh.position.z += (dz / d) * step;
-        a.mesh.rotation.y = Math.atan2(-dz, dx);
+        a.pos = [a.pos[0] + (dx / d) * step, a.pos[1] + (dz / d) * step];
+        a.face = Math.atan2(-dz, dx);
+      }
+      _quat.setFromAxisAngle(_up, a.face);
+      _matrix.compose(_pos.set(a.pos[0], 0, a.pos[1]), _quat, _scale.set(1, 1, 1));
+      const entry = this.wild.sets[a.variant];
+      if (entry) {
+        entry.mesh.setMatrixAt(a.slot, _matrix);
+        entry.mesh.instanceMatrix.needsUpdate = true;
       }
     }
   }
