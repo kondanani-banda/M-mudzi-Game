@@ -284,6 +284,7 @@ export class Agents {
     this.wild = new InstancePool(this.group, MAX_ANIMALS, (vi) => animalGeometry(vi < ANIMAL_COLOURS ? 'goat' : 'chicken', vi % ANIMAL_COLOURS));
     this.clock = DAY_SECONDS * 0.3;
     this.keys = { layout: '', fleet: '', pop: -1 };
+    this.limits = { villagers: MAX_VILLAGERS, animals: MAX_ANIMALS };
     this.places = null;
     this.blocked = new Set();
   }
@@ -316,6 +317,17 @@ export class Agents {
     this.traffic = [];
     this.villagers = [];
     this.animals = [];
+  }
+
+  // Caps how many people and animals are drawn, so a weak device can keep the
+  // frame rate up without the village emptying out.
+  setLimits({ villagers = MAX_VILLAGERS, animals = MAX_ANIMALS } = {}) {
+    this.limits = {
+      villagers: Math.max(4, Math.min(MAX_VILLAGERS, Math.round(villagers))),
+      animals: Math.max(0, Math.min(MAX_ANIMALS, Math.round(animals))),
+    };
+    // Force the next sync to re-count the crowd and the livestock.
+    this.keys = { layout: '', fleet: this.keys.fleet, pop: -1 };
   }
 
   // A spot just outside a building's front, or inside it for open areas.
@@ -358,7 +370,7 @@ export class Agents {
       this.blocked = blocked;
     }
 
-    const target = Math.min(MAX_VILLAGERS, Math.round(20 + state.pop / 16));
+    const target = Math.min(this.limits.villagers, Math.round(20 + state.pop / 16));
     while (this.villagers.length < target) this.spawn(this.villagers.length);
     while (this.villagers.length > target) this.people.remove(this.villagers.pop());
 
@@ -403,7 +415,7 @@ export class Agents {
       this.wild.remove(this.animals[i]);
       this.animals.splice(i, 1);
     }
-    const wanted = Math.min(MAX_ANIMALS, yards.length * 3);
+    const wanted = Math.min(this.limits.animals, yards.length * 3);
     while (this.animals.length > wanted) this.wild.remove(this.animals.pop());
     while (yards.length && this.animals.length < wanted) {
       const home = yards[this.animals.length % yards.length];

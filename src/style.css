@@ -141,3 +141,23 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   #alerts { top: calc(var(--top) + 110px); }
   #mapbox { top: calc(var(--top) + 110px); }
 }
+
+/* Frame-rate and quality badge, filled in by the performance governor. */
+#perf {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  z-index: 30;
+  padding: 3px 7px;
+  border-radius: 6px;
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.02em;
+  color: #dbe7ef;
+  background: rgb(9 22 31 / 55%);
+  pointer-events: none;
+  user-select: none;
+}
+#perf[data-tier='low'],
+#perf[data-tier='minimum'] {
+  color: #ffd9a0;
+}

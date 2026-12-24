@@ -3,10 +3,12 @@ import * as sim from './sim/game.js';
 import { BUILDINGS, isRainy, TRANSPORT } from './sim/data.js';
 import { World } from './render/scene.js';
 import { Agents } from './render/agents.js';
+import { PerfGovernor, QUALITY, detectTier } from './render/perf.js';
 import { HUD } from './ui/hud.js';
 import { drawMinimap } from './ui/minimap.js';
 
 const SAVE_KEY = 'mmudzi-save';
+const QUALITY_KEY = 'mmudzi-quality';
 const MONTH_SECONDS = 20;
 
 let state = sim.createGame('centre');
@@ -38,6 +40,39 @@ function save(quiet) {
 function notify(text) {
   toast = { text, until: performance.now() + 2600 };
 }
+
+// ---- adaptive quality -------------------------------------------------------
+// The game measures its own frame time and drops detail (resolution, shadows,
+// scenery, crowd size) rather than letting a weak device stutter or crash.
+const saved = storage(() => localStorage.getItem(QUALITY_KEY), null);
+const governor = new PerfGovernor({ tier: saved && QUALITY[saved] ? saved : detectTier(navigator) });
+const badge = document.createElement('div');
+badge.id = 'perf';
+badge.title = 'Frames per second and graphics quality — chosen automatically';
+document.body.append(badge);
+badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}`;
+
+function applyQuality(tier, quality) {
+  world.setQuality(quality);
+  agents.setLimits(quality);
+  badge.dataset.tier = tier;
+  storage(() => localStorage.setItem(QUALITY_KEY, tier), null);
+  refreshWorld();
+}
+governor.onChange(applyQuality);
+applyQuality(governor.tier, governor.quality);
+
+// A lost context (GPU reset, driver hiccup) should recover instead of freezing.
+world.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  governor.pause();
+  notify('Graphics context lost — recovering');
+});
+world.renderer.domElement.addEventListener('webglcontextrestored', () => {
+  governor.resume();
+  world.resize();
+  refreshWorld();
+});
 
 function begin(next) {
   state = next;
@@ -231,8 +266,12 @@ function viewCorners() {
 let last = performance.now();
 let time = 0;
 let sinceHud = 1;
+let sinceBadge = 0;
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  // The governor sees the real frame time; the simulation gets a clamped one so
+  // a long stall cannot teleport everybody across the map.
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.1, raw);
   last = now;
   time += dt;
   const speed = started && hud.$('#modal').hidden ? ui.speed : 0;
@@ -250,6 +289,12 @@ function frame(now) {
   const mud = isRainy(state.month) ? TRANSPORT[state.transport].mud : 1;
   agents.update(dt, lively, mud);
   world.animate(dt, time, state);
+  governor.sample(raw);
+  sinceBadge += dt;
+  if (sinceBadge > 0.5) {
+    sinceBadge = 0;
+    badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}`;
+  }
   sinceHud += dt;
   const hudDue = sinceHud > 0.2;
   if (hudDue) sinceHud = 0;

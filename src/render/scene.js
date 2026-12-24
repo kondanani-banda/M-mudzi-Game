@@ -113,7 +113,8 @@ export class World {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     // 1.5x is indistinguishable from 1.75x on this art style and cuts the
     // number of shaded pixels by a quarter.
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.pixelRatio = Math.min(window.devicePixelRatio, 1.5);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -149,6 +150,7 @@ export class World {
     this.smoke = [];
     this.wet = null;
     this.layoutKey = '';
+    this.quality = null;
     this.makeTerrain();
     this.makeRiver();
     this.makeMountains();
@@ -179,6 +181,49 @@ export class World {
     const offset = this.camera.position.clone().sub(this.controls.target);
     offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
     this.camera.position.copy(this.controls.target).add(offset);
+  }
+
+  // Applies a quality tier: render resolution, shadow budget, how much scenery
+  // and rain is drawn. Called by the frame-time governor as the device copes.
+  setQuality(q) {
+    if (!q) return;
+    const previous = this.quality;
+    this.quality = q;
+    const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
+    if (ratio !== this.pixelRatio) {
+      this.pixelRatio = ratio;
+      this.renderer.setPixelRatio(ratio);
+      this.resize();
+    }
+    if (q.shadows !== this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.enabled = q.shadows;
+      this.sun.castShadow = q.shadows;
+      // Toggling shadows changes every program's defines.
+      this.scene.traverse((o) => {
+        if (!o.material) return;
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.needsUpdate = true;
+      });
+    }
+    const size = q.shadows ? q.shadowSize : 0;
+    if (size && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    if (q.vegetation !== previous?.vegetation) {
+      for (const { list, mesh } of this.vegetation) this.thinVegetation(list, mesh, q.vegetation);
+    }
+    const drops = Math.max(120, Math.round(2600 * q.rain));
+    this.rain.geometry.setDrawRange(0, drops * 2);
+  }
+
+  thinVegetation(list, mesh, factor) {
+    if (factor >= 1) {
+      mesh.count = list.length;
+      return;
+    }
+    // Instances are in random order, so the first N are spread over the map.
+    mesh.count = Math.max(1, Math.round(list.length * factor));
   }
 
   resize() {
