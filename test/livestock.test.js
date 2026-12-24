@@ -54,6 +54,7 @@ test('oxen plough needs four cattle and kraal manure improves soil', () => {
 
 test('herd survives a JSON round trip and old saves', () => {
   const s = sim.createGame('centre');
+  assert.ok(s.buildings.some((b) => b.type === 'kraal' && b.progress >= 1), 'centre starts with a kraal');
   s.herd.cattle = 33;
   const m = sim.migrate(JSON.parse(JSON.stringify(s)));
   assert.equal(m.herd.cattle, 33);

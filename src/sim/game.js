@@ -1040,7 +1040,7 @@ const TRADING_CENTRE = [
   ['crib', 19, 28], ['crib', 23, 29], ['borehole', 22, 37], ['borehole', 15, 27], ['latrine', 11, 19],
   ['golosale', 26, 18], ['tailor', 30, 18], ['bikeshop', 34, 18], ['depot', 38, 19],
   ['stalls', 29, 23], ['chigayo', 28, 34], ['kiln', 40, 14], ['clinic', 36, 14],
-  ['school', 39, 30], ['woodlot', 45, 34],
+  ['school', 39, 30], ['woodlot', 45, 34], ['kraal', 15, 2],
 ];
 
 export function createGame(scenario = 'centre', seed = 265) {
@@ -1076,6 +1076,7 @@ export function createGame(scenario = 'centre', seed = 265) {
       floodplain: 'River Floodplain: heavy rains will test your roads, bridges and grain stores',
     }[scenario];
     log(state, intro, scenario === 'village' ? 'info' : 'warn', 'star');
+    log(state, 'Build a Livestock Kraal to keep and breed your animals', 'quiet', 'farm');
   } else {
     log(state, 'Tobacco bales in storage — auction opens in April', 'good', 'farm');
     log(state, 'Maize Mill fuel low', 'warn', 'fire');
