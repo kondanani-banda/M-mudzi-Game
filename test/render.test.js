@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { BuildingBatch } from '../src/render/batch.js';
 import { Agents } from '../src/render/agents.js';
+import { treeGeometry } from '../src/render/scene.js';
+import { cropMesh } from '../src/render/models.js';
+import { MAP_H, MAP_W } from '../src/sim/map.js';
 import { MATERIAL } from '../src/render/kit.js';
 import { BUILDINGS } from '../src/sim/data.js';
 import { createGame } from '../src/sim/game.js';
@@ -188,4 +191,49 @@ test('a fresh game starts with no buildings drawn', () => {
   batch.clear();
   assert.equal(scene.children.length, 0);
   assert.deepEqual(batch.stats(), { meshes: 0, vertices: 0, signs: 0, buildings: 0 });
+});
+
+test('a full map still draws in a few dozen calls', () => {
+  // 2x2 buildings tiled over every tile of the map: the worst case for the
+  // building path, and the case the phone build has to survive.
+  const scene = new THREE.Scene();
+  const batch = new BuildingBatch(scene, 14, 11);
+  let n = 0;
+  for (let z = 0; z + 2 <= MAP_H; z += 2) {
+    for (let x = 0; x + 2 <= MAP_W; x += 2) {
+      const b = building(++n, x, z);
+      batch.set(b.id, 'k', b, fakeModel(b.id), b.x + 1, b.z + 1);
+    }
+  }
+  batch.flush();
+  const stats = batch.stats();
+  assert.ok(stats.buildings > 600, `expected a dense map, got ${stats.buildings} buildings`);
+  assert.ok(stats.meshes <= 16, `one mesh per chunk, got ${stats.meshes}`);
+  assert.equal(scene.children.length, stats.meshes);
+  // and every one of them is still individually pickable
+  for (const id of [1, 77, 300, stats.buildings]) {
+    const b = { id, x: ((id - 1) % (MAP_W / 2)) * 2, z: Math.floor((id - 1) / (MAP_W / 2)) * 2 };
+    const ray = new THREE.Raycaster(new THREE.Vector3(b.x + 1, 40, b.z + 1), new THREE.Vector3(0, -1, 0));
+    const hit = ray.intersectObjects(batch.targets(), true)[0];
+    assert.equal(hit ? batch.resolve(hit) : null, id);
+  }
+});
+
+test('cheap tiers use cheap trees', () => {
+  const detail = (round) => {
+    const g = treeGeometry('miombo', 52, round);
+    return (g.index ? g.index.count : g.attributes.position.count) / 3;
+  };
+  assert.ok(detail(0) * 2 <= detail(1), 'a faceted canopy must be at least half the cost');
+  assert.ok(detail(0) <= 100, `canopy should be under 100 triangles, was ${detail(0)}`);
+});
+
+test('field density thins the plants', () => {
+  const material = new THREE.MeshBasicMaterial();
+  const full = cropMesh('maize', BUILDINGS.field, material, 1);
+  const thin = cropMesh('maize', BUILDINGS.field, material, 0.5);
+  assert.ok(full.count > thin.count, 'a lower density must plant fewer stalks');
+  assert.ok(thin.count >= full.count * 0.4, 'but not by dropping to nothing');
+  assert.equal(thin.userData.spots.length, thin.count);
+  for (const m of [full, thin]) { m.geometry.dispose(); m.dispose(); }
 });

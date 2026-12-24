@@ -336,7 +336,9 @@ export function sprayArmyworm(state) {
 // ---------------------------------------------------------------- Progression
 
 export function milestones(state) {
-  return TIERS[state.tier - 1].milestones.map((m) => ({
+  // Clamped, because a hand-edited or truncated save could carry any tier.
+  const at = Math.min(TIERS.length, Math.max(1, Math.round(state.tier) || 1)) - 1;
+  return TIERS[at].milestones.map((m) => ({
     ...m,
     done: m.need ? countDone(state, m.need) > 0 : m.pop ? state.pop >= m.pop : Boolean(state[m.flag]),
   }));

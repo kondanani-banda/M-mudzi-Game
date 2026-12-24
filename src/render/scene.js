@@ -65,7 +65,11 @@ function grainTexture() {
   return t;
 }
 
-function treeGeometry(kind, seed) {
+// `round` is the icosahedron detail of the leaf clusters: 1 is a smooth-ish
+// blob (80 triangles), 0 a faceted one (20). Trees are ~1,000 instances of the
+// heavy version, so this single number is worth hundreds of thousands of
+// triangles per frame on a phone.
+export function treeGeometry(kind, seed, round = 1) {
   reseed(seed);
   const k = new Kit();
   if (kind === 'baobab') {
@@ -74,21 +78,21 @@ function treeGeometry(kind, seed) {
       const a = i * 0.9;
       const end = [Math.cos(a) * 1.15, 2.75 + rnd() * 0.6, Math.sin(a) * 1.15];
       k.rod([0, 2.1, 0], end, 0.15, '#8f735f');
-      k.ball(end[0], end[1] + 0.1, end[2], 0.5, '#66803a', 0.55);
+      k.ball(end[0], end[1] + 0.1, end[2], 0.5, '#66803a', 0.55, round);
     }
-    k.ball(0, 3.2, 0, 0.6, '#6f8a3f', 0.6);
+    k.ball(0, 3.2, 0, 0.6, '#6f8a3f', 0.6, round);
   } else if (kind === 'acacia') {
     k.rod([0, 0, 0], [0.15, 1.2, 0], 0.13, '#6b4a30');
     for (const [x, y, z] of [[0.8, 1.9, 0.2], [-0.6, 1.8, -0.4], [0.05, 2.15, 0.35]]) {
       k.rod([0.15, 1.1, 0], [x, y, z], 0.06, '#6b4a30');
-      k.ball(x, y + 0.1, z, 0.8, '#5d7b2e', 0.32, 1);
-      k.ball(x + 0.25, y + 0.2, z + 0.1, 0.55, '#728f36', 0.34, 1);
+      k.ball(x, y + 0.1, z, 0.8, '#5d7b2e', 0.32, round);
+      k.ball(x + 0.25, y + 0.2, z + 0.1, 0.55, '#728f36', 0.34, round);
     }
   } else if (kind === 'miombo') {
     k.cyl(0, 0, 0, 0.07, 0.12, 0.8, '#5e432d', 6);
-    k.ball(0, 1.15, 0, 0.62, '#4f7330', 0.85, 1);
-    k.ball(0.35, 0.95, 0.15, 0.4, '#5d8236', 0.9, 1);
-    k.ball(-0.3, 1.35, -0.1, 0.4, '#648a3a', 0.85, 1);
+    k.ball(0, 1.15, 0, 0.62, '#4f7330', 0.85, round);
+    k.ball(0.35, 0.95, 0.15, 0.4, '#5d8236', 0.9, round);
+    k.ball(-0.3, 1.35, -0.1, 0.4, '#648a3a', 0.85, round);
   } else if (kind === 'palm') {
     k.rod([0, 0, 0], [0.2, 2.3, 0], 0.11, '#8a7254');
     for (let i = 0; i < 8; i++) {
@@ -102,8 +106,8 @@ function treeGeometry(kind, seed) {
       k.add(new THREE.ConeGeometry(0.035, 0.26 + rnd() * 0.15, 3, 1, true), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
     }
   } else {
-    k.ball(0, 0.1, 0, 0.3, '#8c7565', 0.7);
-    k.ball(0.25, 0.05, 0.1, 0.18, '#9d8272', 0.8);
+    k.ball(0, 0.1, 0, 0.3, '#8c7565', 0.7, round);
+    k.ball(0.25, 0.05, 0.1, 0.18, '#9d8272', 0.8, round);
   }
   return k.geometry();
 }
@@ -117,6 +121,8 @@ export class World {
     this.rainDrops = quality.rain;
     this.terrainScale = quality.terrain ?? 1;
     this.vegScale = quality.vegetation ?? 1;
+    this.treeRound = quality.treeRound ?? 1;
+    this.cropDensity = quality.crops ?? 1;
     this.shadowHz = quality.shadowHz ?? 60;
     this.smokeCap = quality.smoke ?? 60;
     this.shadowClock = 0;
@@ -226,6 +232,16 @@ export class World {
     }
     if (q.vegetation !== previous?.vegetation) {
       for (const { list, mesh } of this.vegetation) this.thinVegetation(list, mesh, q.vegetation);
+    }
+    if (q.crops !== undefined && q.crops !== this.cropDensity) {
+      // Fields are rebuilt at the new plant density on the next sync.
+      this.cropDensity = q.crops;
+      for (const mesh of this.crops.values()) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.dispose();
+      }
+      this.crops.clear();
     }
     const drops = Math.min(this.rainDrops, Math.max(120, Math.round(q.rain)));
     this.rain.geometry.setDrawRange(0, drops * 2);
@@ -402,8 +418,10 @@ export class World {
     }
     this.vegTiles = new Map();
     this.vegetation = Object.entries(spots).map(([kind, list], i) => {
-      const material = kind === 'tuft' ? MATERIAL.clone() : MATERIAL;
-      const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i), material, list.length);
+      // Grass blades are open cones and stay two-sided; trunks and canopies
+      // are closed, so they cull their back faces.
+      const material = kind === 'tuft' ? MATERIAL.clone() : SOLID;
+      const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i, this.treeRound), material, list.length);
       mesh.castShadow = kind !== 'tuft';
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
@@ -659,7 +677,7 @@ export class World {
       mesh = null;
     }
     if (!stage) return;
-    mesh = cropMesh(b.crop, def, SOLID);
+    mesh = cropMesh(b.crop, def, SOLID, this.cropDensity);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const axis = new THREE.Vector3(0, 1, 0);

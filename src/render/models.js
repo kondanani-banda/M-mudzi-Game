@@ -499,8 +499,11 @@ export function fieldPositions(def) {
   return out;
 }
 
-export function cropMesh(crop, def, material) {
-  const spots = fieldPositions(def);
+// `density` thins the plants per field: a maize field is ~120 plants at 190
+// triangles each, which adds up quickly when a village has a dozen fields.
+export function cropMesh(crop, def, material, density = 1) {
+  const all = fieldPositions(def);
+  const spots = density >= 1 ? all : all.filter((_, i) => (i * 37) % 100 < density * 100);
   const mesh = new THREE.InstancedMesh(cropPlant(crop), material, spots.length);
   mesh.castShadow = true;
   mesh.receiveShadow = true;

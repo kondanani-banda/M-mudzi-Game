@@ -11,19 +11,19 @@ export const TIERS = ['minimum', 'low', 'medium', 'high'];
 export const QUALITY = {
   high: {
     pixelRatio: 1.5, antialias: true, shadowSize: 1536, shadows: true, shadowHz: 60,
-    vegetation: 1, rain: 2600, terrain: 1, smoke: 60, villagers: 130, animals: 44,
+    vegetation: 1, treeRound: 1, crops: 1, rain: 2600, terrain: 1, smoke: 60, villagers: 130, animals: 44,
   },
   medium: {
     pixelRatio: 1.25, antialias: false, shadowSize: 1024, shadows: true, shadowHz: 30,
-    vegetation: 0.8, rain: 1800, terrain: 0.75, smoke: 36, villagers: 100, animals: 34,
+    vegetation: 0.8, treeRound: 0, crops: 0.85, rain: 1800, terrain: 0.75, smoke: 36, villagers: 100, animals: 34,
   },
   low: {
     pixelRatio: 1, antialias: false, shadowSize: 512, shadows: true, shadowHz: 15,
-    vegetation: 0.55, rain: 900, terrain: 0.55, smoke: 16, villagers: 70, animals: 22,
+    vegetation: 0.55, treeRound: 0, crops: 0.7, rain: 900, terrain: 0.55, smoke: 16, villagers: 70, animals: 22,
   },
   minimum: {
     pixelRatio: 0.85, antialias: false, shadowSize: 0, shadows: false, shadowHz: 0,
-    vegetation: 0.28, rain: 400, terrain: 0.4, smoke: 0, villagers: 45, animals: 12,
+    vegetation: 0.28, treeRound: 0, crops: 0.5, rain: 400, terrain: 0.4, smoke: 0, villagers: 45, animals: 12,
   },
 };
 
