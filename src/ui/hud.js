@@ -1,7 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
-  BUILDINGS, CATEGORIES, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS, MATERIALS,
-  MONTHS, PLOUGH, POLICY_OFFERS,
+  BUILDINGS, CATEGORIES, CIVIC, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS,
+  MATERIALS, MONTHS, PLOUGH, POLICY_OFFERS, SPECIALTIES,
   ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TECH, TECH_BRANCHES, TIERS, TRANSPORT, PAVE_COST,
   isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
@@ -27,6 +27,7 @@ const MENU = [
   { title: '', items: [['fisp', 'fisp', 'FISP<small>(Subsidy Program)</small>']] },
   { title: '', items: [
     ['community', 'community', 'Community /<br>Ganyu labor'], ['council', 'gear', 'Village<br>Council'],
+    ['civic', 'star', 'Civic<br>Campaigns'],
     ['livestock', 'farm', 'Livestock<br>& Herd'],
   ] },
   { title: 'Tech & Upgrades', items: [
@@ -249,6 +250,22 @@ for (const cat of Object.keys(CATEGORIES)) {
     .filter((t) => sim.buildingDef(t).cat === cat).map((t) => buildCard(s, t)).join('')}</div>`];
 }
 
+PANELS.civic = (s) => {
+  const jobs = Object.entries(SPECIALTIES)
+    .filter(([job]) => (s.specialists?.[job] || 0) > 0)
+    .map(([job, def]) => `<div class="row"><span>${job}</span><b>${fmt(s.specialists[job])} · ${def.desc}</b></div>`).join('');
+  const campaigns = Object.entries(CIVIC).map(([key, c]) => {
+    const st = sim.civicStatus(s, key);
+    return `<div class="tech-card"><div class="row"><b>${c.name}</b><span class="${st.ok ? 'good' : 'dim'}">${st.ok ? 'Ready' : st.reason}</span></div>
+      <p class="dim">${esc(c.desc)}</p>
+      <div class="row"><span>Cooldown ${c.cooldown} mo</span><b>MK ${fmt(c.cost)}</b></div>
+      ${st.ok ? btn('civic', 'Launch campaign', { arg: key }) : ''}</div>`;
+  }).join('');
+  return ['Civic Campaigns & Specialists', `<p class="dim">Households take real jobs at your workplaces — teachers, nurses, traders, artisans, millers, fishers, herders and police each strengthen the village. Campaigns are targeted counterplay against outbreaks, hunger and market shocks.</p>
+    <h4>Active occupations</h4>${jobs || '<p class="dim">Build workplaces to create specialists.</p>'}
+    <h4>Council campaigns</h4>${campaigns}`];
+};
+
 PANELS.materials = (s) => ['Materials Chain', `<p class="dim">Poles and thatch are cut from your woodland (2/month, +4 per woodlot); a Brick Kiln fires bricks from firewood; a Cement Works turns bricks into cement; an Iron Sheet Workshop turns cement into roofing sheets. Every building requires its materials up front, and cancelling construction returns them.</p>
   <div class="row"><span>Poles & Thatch</span><b>${fmt(s.materials.poles)}</b></div>
   <div class="row"><span>Kiln Bricks</span><b>${fmt(s.bricks)}</b></div>
@@ -459,6 +476,8 @@ export class HUD {
       add('star', `Research ready: ${TECH[next].name}`, 'good', 'tech');
     }
     if (state.research) add('star', `Studying ${TECH[state.research.key].name} — ${state.research.months} mo`, 'info', 'tech');
+    const pinBroken = state.pins?.filter((p) => p.kind === 'repair').length || 0;
+    if (pinBroken) add('water', `${pinBroken} building${pinBroken > 1 ? 's' : ''} broken — click pins to repair`, 'bad', 'open', 'works');
     if (state.drought) add('fire', 'Dry spell hurting crops', 'bad', 'open', 'irrigation');
     if (state.forest < 35 && !isRainy(state.month) && (state.herd.cattle + state.herd.goats) > 0) {
       add('farm', 'Livestock need fodder', 'warn', 'open', 'livestock');

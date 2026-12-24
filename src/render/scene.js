@@ -428,7 +428,13 @@ export class World {
     this.coverRing.rotation.x = -Math.PI / 2;
     this.coverRing.visible = false;
     this.ghostCover = false;
-    this.scene.add(this.ghost, this.grid, this.select, this.coverRing);
+    this.pinGroup = new THREE.Group();
+    this.pinKey = '';
+    this.pinGeo = new THREE.ConeGeometry(0.42, 1.1, 6);
+    this.pinMats = Object.fromEntries(Object.entries({
+      repair: '#ff4a3a', build: '#52e06a', water: '#4aa3e0', food: '#f0c53a', farm: '#e0574a',
+    }).map(([k, color]) => [k, new THREE.MeshBasicMaterial({ color })]));
+    this.scene.add(this.ghost, this.grid, this.select, this.coverRing, this.pinGroup);
   }
 
   setCoverRing(type, cx, cz) {
@@ -479,6 +485,16 @@ export class World {
       this.syncBridges(state);
       const tuft = this.vegetation.find((v) => v.kind === 'tuft').mesh;
       tuft.material.color.set(rainy ? '#8fae45' : '#c9ab5c');
+    }
+    const pinKey = (state.pins || []).map((p) => `${p.x},${p.z},${p.kind}`).join(';');
+    if (pinKey !== this.pinKey) {
+      this.pinKey = pinKey;
+      this.pinGroup.clear();
+      for (const p of state.pins || []) {
+        const cone = new THREE.Mesh(this.pinGeo, this.pinMats[p.kind] || this.pinMats.repair);
+        cone.position.set(p.x, heightAt(p.x, p.z) + 1.0, p.z);
+        this.pinGroup.add(cone);
+      }
     }
     const seen = new Set();
     this.chimneys = [];

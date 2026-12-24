@@ -122,6 +122,19 @@ export function drawMinimap(canvas, state, view, mode) {
     }
   }
 
+  // Alert pins: exact locations of repairs, hungry compounds, dry wells and outbreaks.
+  const pinColor = { repair: '#ff4a3a', build: '#52e06a', water: '#4aa3e0',
+    food: '#f0c53a', farm: '#e0574a' };
+  for (const p of state.pins || []) {
+    g.fillStyle = pinColor[p.kind] || '#fff';
+    g.beginPath();
+    g.arc(p.x, p.z, 0.9, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#111';
+    g.lineWidth = 0.25;
+    g.stroke();
+  }
+
   if (view.length === 4) {
     g.strokeStyle = 'rgba(255,255,255,0.85)';
     g.lineWidth = 0.35;

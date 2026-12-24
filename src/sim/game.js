@@ -3,7 +3,8 @@
 
 import {
   BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS, MATERIAL_COST, MATERIALS,
-  MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SERVICE_GROUPS, SURNAMES, TECH, TIERS,
+  CIVIC, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SERVICE_GROUPS, SPECIALTIES,
+  SURNAMES, TECH, TIERS,
   TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
@@ -157,6 +158,9 @@ export function canPlace(state, type, x, z) {
 }
 
 export const hasTech = (state, key) => Boolean(state.tech?.includes(key));
+export const civicActive = (state, key) => (state.civic?.[key] || 0) > 0;
+// Diminishing returns so a large household sample cannot overwhelm building effects.
+export const specialistCount = (state, job) => Math.min(200, state.specialists?.[job] || 0);
 export const buildingDef = (type) => BUILDINGS[type] || MATERIAL_BUILDINGS[type];
 
 export function materialNeed(state, type) {
@@ -297,7 +301,8 @@ export function repair(state, id) {
 
 // ---------------------------------------------------------------- Livestock
 
-export const herdCarrying = (state) => countDone(state, 'kraal') * (70 + state.forest * 0.7) + 30;
+export const herdCarrying = (state) => (countDone(state, 'kraal') * (70 + state.forest * 0.7) + 30)
+  * (1 + Math.min(0.2, Math.sqrt(specialistCount(state, 'Herder')) * 0.02));
 
 export function tradeLivestock(state, kind, delta) {
   const h = state.herd;
@@ -497,7 +502,33 @@ function localCoverage(state, group) {
 }
 
 // Recomputes the indicators that depend only on the current buildings and stocks.
+// Map pins point at the exact compound that needs attention, not just a generic alert.
+function computePins(state) {
+  const pins = [];
+  const add = (b, kind, text) => pins.push({
+    x: Math.round(b.x + buildingDef(b.type).w / 2),
+    z: Math.round(b.z + buildingDef(b.type).h / 2), kind, text,
+  });
+  for (const b of state.buildings) {
+    if (b.broken) add(b, 'repair', 'Broken — needs repair');
+    else if (b.progress < 1) add(b, 'build', 'Under construction');
+    if (b.type === 'well' && b.progress >= 1 && state.month >= 8 && state.month <= 9) {
+      add(b, 'water', 'Rope well running dry');
+    }
+  }
+  if (state.hunger > 0.15) {
+    const homes = state.buildings.filter((b) => b.progress >= 1 && buildingDef(b.type).housing);
+    if (homes.length) add(homes[0], 'food', 'Households going hungry');
+  }
+  if (state.armyworm) {
+    const field = state.buildings.find((b) => b.type === 'field' && b.planted);
+    if (field) add(field, 'farm', 'Fall armyworm in fields');
+  }
+  return pins.slice(0, 24);
+}
+
 export function refresh(state) {
+  syncFamilies(state);
   const list = done(state);
   const pop = Math.max(1, state.pop);
   const power = list.some((b) => b.type === 'solargrid');
@@ -507,6 +538,8 @@ export function refresh(state) {
     + (thatch && (b.type === 'hut' || b.type === 'brickhouse') ? 20 : 0), 0);
   const cov = {};
   for (const group of Object.keys(SERVICE_GROUPS)) cov[group] = Math.round(localCoverage(state, group) * 100);
+  if (civicActive(state, 'cleanup')) cov.sanitation = clamp(cov.sanitation + 12);
+  cov.security = clamp(cov.security + Math.min(10, Math.sqrt(specialistCount(state, 'Police officer')) * 2));
   state.coverage = cov;
   const l = labour(state);
   state.staffRatio = l.manual > l.available ? l.available / l.manual : 1;
@@ -522,10 +555,13 @@ export function refresh(state) {
   const has = (t) => list.some((b) => b.type === t);
   const sanitation = Math.min(1, list.reduce((s, b) => s + (buildingDef(b.type).sanitation || 0) * (b.type === 'latrine' ? sanitTech : 1), 0) / pop);
   const care = Math.min(1, list.reduce((s, b) => s + (buildingDef(b.type).health || 0) * healthTech, 0) / pop);
+  const teacherBoost = Math.min(0.12, Math.sqrt(specialistCount(state, 'Teacher')) * 0.01);
+  const nurseBoost = 1 + Math.min(0.25, Math.sqrt(specialistCount(state, 'Nurse')) * 0.025);
   const education = clamp((((has('school') || has('brickschool') ? 0.6 : 0) + (has('secondary') ? 0.4 : 0)) * 0.5
-    + (cov.education / 100) * 0.5) + (hasTech(state, 'literacy') ? 0.1 : 0));
+    + (cov.education / 100) * 0.5) + (hasTech(state, 'literacy') ? 0.1 : 0)
+    + teacherBoost + (civicActive(state, 'literacyDrive') ? 0.1 : 0));
   state.health = Math.round(clamp(20 + state.water * 0.32
-    + (care * 0.65 + (cov.health / 100) * 0.35) * 25
+    + (care * 0.65 * nurseBoost + (cov.health / 100) * 0.35) * 25
     + (sanitation * 0.65 + (cov.sanitation / 100) * 0.35) * 15
     + (state.drive > 0 ? 8 : 0) - (isRainy(state.month) ? 6 : 0) - state.hunger * 40));
   const milled = has('chigayo') && (power || state.fuel > 0);
@@ -534,8 +570,10 @@ export function refresh(state) {
   state.happiness = Math.round(clamp(state.foodHappiness * 0.45 + state.water * 0.2 + state.health * 0.2
     + education * 10 + (cov.security / 100) * 7
     + (hasTech(state, 'literacy') ? 5 : 0) + (hasTech(state, 'civic_tech') ? 8 : 0)
+    + (civicActive(state, 'literacyDrive') ? 4 : 0)
     + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
   state.storage = 8000 + list.reduce((s, b) => s + (buildingDef(b.type).storage || 0), 0) * (hasTech(state, 'village_granary') ? 1.25 : 1);
+  state.pins = computePins(state);
   return state;
 }
 
@@ -568,6 +606,8 @@ export function salePrice(state, good) {
   const roadBonus = Math.min(0.12, ((state.roads?.length || 0) + (state.bridges?.length || 0) * 2) * 0.002);
   let p = GOODS[good].price * state.prices[good] * TRANSPORT[state.transport].bonus * (1 + roadBonus);
   if (countDone(state, 'market')) p *= 1.08;
+  p *= 1 + Math.min(0.05, Math.sqrt(specialistCount(state, 'Trader')) * 0.005)
+    + (civicActive(state, 'marketInspect') ? 0.04 : 0);
   if (hasTech(state, 'coop_tech')) p *= 1.05;
   if (hasTech(state, 'processing_tech') && (good === 'tobacco' || good === 'cotton')) p *= 1.05;
   if ((good === 'tobacco' || good === 'cotton') && countDone(state, 'auction')) p *= 1.15;
@@ -586,7 +626,7 @@ export function sell(state, good, kg) {
   state.stock[good] -= amount;
   state.money += income;
   // Flooding the local market depresses the price until traders restock.
-  const shock = Math.min(0.22, 0.16 * Math.log1p(amount / 12000));
+  const shock = Math.min(0.22, 0.16 * Math.log1p(amount / 12000)) * (civicActive(state, 'marketInspect') ? 0.5 : 1);
   state.prices[good] = clamp(state.prices[good] * (1 - shock), 0.55, 1.5);
   log(state, `Sold ${fmt(amount)} kg of ${GOODS[good].name} for MK ${fmt(income)}`, 'good', 'money');
   refresh(state);
@@ -726,6 +766,43 @@ export function healthDrive(state) {
   log(state, 'Immunisation and bed-net drive launched', 'good', 'health');
   refresh(state);
   return { ok: true };
+}
+
+export function civicStatus(state, key) {
+  const def = CIVIC[key];
+  if (!def) return { ok: false, reason: 'Unknown civic campaign' };
+  const v = state.civic?.[key] || 0;
+  if (v > 0) return { ok: false, reason: `Running (${v} mo left)` };
+  if (v < 0) return { ok: false, reason: `Cooling down (${-v} mo)` };
+  const other = Object.entries(state.civic || {}).find(([k, n]) => k !== key && n > 0);
+  if (other) return { ok: false, reason: `${CIVIC[other[0]].name} is running` };
+  if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
+  return { ok: true };
+}
+
+export function launchCivic(state, key) {
+  const check = civicStatus(state, key);
+  if (!check.ok) return check;
+  const def = CIVIC[key];
+  state.money -= def.cost;
+  state.civic[key] = def.months > 0 ? def.months : -def.cooldown;
+  if (key === 'grainRelease') {
+    state.hunger = Math.max(0, state.hunger * 0.45);
+    state.money -= Math.min(state.stock.maize, Math.round(state.pop * 2));
+    state.stock.maize = Math.max(0, state.stock.maize - Math.round(state.pop * 2));
+  }
+  log(state, `Civic campaign launched: ${def.name}`, 'good', 'tech');
+  refresh(state);
+  return { ok: true };
+}
+
+function tickCivic(state) {
+  for (const [key, def] of Object.entries(CIVIC)) {
+    let v = state.civic?.[key] || 0;
+    if (v > 0) { v -= 1; if (v === 0) v = -def.cooldown; }
+    else if (v < 0) v += 1;
+    state.civic[key] = v;
+  }
 }
 
 export function sprayArmyworm(state) {
@@ -904,7 +981,8 @@ function economy(state, ratio) {
       }
     }
     if (b.type === 'fishery') {
-      const catchKg = Math.round(350 * staff * (rainy ? 0.7 : 1));
+      const catchKg = Math.round(350 * staff * (rainy ? 0.7 : 1)
+        * (1 + Math.min(0.3, Math.sqrt(specialistCount(state, 'Fisher')) * 0.03)));
       addStock(state, 'chambo', catchKg);
     }
     if (b.type === 'kiln' && !rainy) {
@@ -915,6 +993,8 @@ function economy(state, ratio) {
     }
     b.profit = Math.round(earn);
     if (hasTech(state, 'solar_tech') && b.type === 'solargrid') b.profit = Math.round(b.profit * 1.25);
+    if (b.type === 'chigayo') b.profit = Math.round(b.profit * (1 + Math.min(0.15, Math.sqrt(specialistCount(state, 'Miller')) * 0.02)));
+    if (b.type === 'factory') b.profit = Math.round(b.profit * (1 + Math.min(0.2, Math.sqrt(specialistCount(state, 'Factory worker')) * 0.02)));
     if (hasTech(state, 'processing_tech') && ['factory', 'ginnery', 'tobaccobarn'].includes(b.type)) b.profit = Math.round(b.profit * 1.25);
     income += b.profit;
   }
@@ -944,7 +1024,8 @@ function environment(state) {
 
 function construct(state, ratio) {
   const weather = isRainy(state.month) ? 0.75 : 1.15;
-  const speed = weather * (hasTech(state, 'thatch_craft') ? 1.15 : 1);
+  const artisan = Math.min(0.25, Math.sqrt(specialistCount(state, 'Artisan')) * 0.025);
+  const speed = weather * (hasTech(state, 'thatch_craft') ? 1.15 : 1) * (1 + artisan);
   // An active construction gang: idle workers speed up sites, overcommitment slows them.
   const sites = state.buildings.filter((b) => b.progress < 1);
   const gang = sites.length ? clamp(ratio * 1.3, 0.45, 1.6) : 1;
@@ -1021,7 +1102,7 @@ function events(state) {
     state.stock.maize -= lost;
     log(state, `River flooding: roads are cut and ${fmt(lost)} kg of grain was spoiled`, 'bad', 'rain');
   }
-  if (isRainy(m) && state.health < 60 && rand(state) < 0.25) {
+  if (isRainy(m) && state.health < 60 && !civicActive(state, 'cleanup') && rand(state) < 0.25) {
     const lost = Math.ceil(state.pop * 0.01);
     state.pop -= lost;
     log(state, `Malaria and cholera outbreak (${lost} lost). Improve water, latrines and care`, 'bad', 'health');
@@ -1049,15 +1130,7 @@ function familyHash(seed, i) {
 function makeFamily(state, i) {
   const buildings = done(state);
   const has = (t) => buildings.some((b) => b.type === t);
-  const jobs = ['Farmer', 'Farmer', 'Ganyu worker'];
-  if (has('fishery')) jobs.push('Fisher');
-  if (has('chigayo')) jobs.push('Miller');
-  if (has('factory')) jobs.push('Factory worker');
-  if (has('market') || has('stalls') || has('golosale')) jobs.push('Trader');
-  if (has('school') || has('secondary')) jobs.push('Teacher', 'Pupil');
-  if (has('clinic') || has('hospital')) jobs.push('Nurse');
-  if (has('kraal')) jobs.push('Herder');
-  if (has('police')) jobs.push('Police officer');
+  const jobs = availableJobs(state);
   const homes = buildings.filter((b) => ['hut', 'brickhouse', 'townblock'].includes(b.type));
   return {
     id: i + 1,
@@ -1067,6 +1140,16 @@ function makeFamily(state, i) {
     occupation: jobs[Math.floor(familyHash(state.seed, i + 31) * jobs.length)],
     welfare: 'Getting by',
   };
+}
+
+function availableJobs(state) {
+  const jobs = ['Farmer', 'Farmer', 'Ganyu worker'];
+  for (const [job, def] of Object.entries(SPECIALTIES)) {
+    const workplaces = def.needs.reduce((n, t) => n + countDone(state, t), 0);
+    for (let i = 0; i < Math.min(3, workplaces); i++) jobs.push(job);
+  }
+  if (['school', 'brickschool', 'secondary'].some((t) => countDone(state, t) > 0)) jobs.push('Pupil');
+  return jobs;
 }
 
 // Keep a sample of named households whose total membership always equals state.pop.
@@ -1091,7 +1174,17 @@ export function syncFamilies(state) {
   }
   const welfare = state.hunger > 0.15 ? 'Struggling'
     : state.happiness >= 70 && state.hunger < 0.05 ? 'Well off' : 'Getting by';
-  for (const f of state.families) f.welfare = welfare;
+  const jobs = availableJobs(state);
+  const offset = Math.floor(familyHash(state.seed, 31) * jobs.length);
+  const counts = {};
+  state.families.forEach((f, i) => {
+    f.welfare = welfare;
+    // Households take up real roles as workplaces are built, spread evenly over the job pool.
+    const job = jobs[(i + offset) % jobs.length];
+    f.occupation = job;
+    counts[job] = (counts[job] || 0) + f.members;
+  });
+  state.specialists = counts;
 }
 
 function demographics(state) {
@@ -1115,6 +1208,7 @@ export function advanceMonth(state) {
   state.month = (state.month + 1) % 12;
   if (state.month === 0) state.year += 1;
   researchProgress(state);
+  tickCivic(state);
   construct(state, labour(state).ratio);
   refresh(state);
   events(state);
@@ -1197,7 +1291,7 @@ function baseState(seed) {
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
     herd: { cattle: 10, goats: 24, chickens: 50 },
     families: [], migration: 0, emigration: 0, remittances: 0, coverage: {}, staffRatio: 1,
-    materials: { poles: 60, cement: 12, iron: 6 },
+    materials: { poles: 60, cement: 12, iron: 6 }, specialists: {}, civic: {}, pins: [],
     tech: [], research: null,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
@@ -1222,6 +1316,9 @@ export function migrate(data) {
   out.herd = { ...base.herd, ...(data.herd || {}) };
   out.families = Array.isArray(data.families) ? data.families : [];
   out.materials = { ...base.materials, ...(data.materials || {}) };
+  out.specialists = { ...(data.specialists || {}) };
+  out.civic = { ...(data.civic || {}) };
+  out.pins = Array.isArray(data.pins) ? data.pins : [];
   out.tech = Array.isArray(data.tech) ? data.tech : [];
   out.research = data.research && typeof data.research === 'object' ? data.research : null;
   for (const b of out.buildings) {

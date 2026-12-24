@@ -183,6 +183,7 @@ function action(name, arg) {
     case 'staff': attempt(sim.setStaff(state, Number(a), Number(b))); break;
     case 'autoStaff': attempt(sim.autoStaff(state, Number(arg))); break;
     case 'research': attempt(sim.startResearch(state, arg)); break;
+    case 'civic': attempt(sim.launchCivic(state, arg)); break;
     case 'fertToggle': {
       const f = state.buildings.find((x) => x.id === Number(arg));
       if (f) f.fertilise = !f.fertilise;

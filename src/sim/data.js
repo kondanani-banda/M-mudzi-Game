@@ -262,6 +262,32 @@ export const TECH = {
 export const TECH_BRANCHES = { building: 'Building', tillage: 'Tillage', energy: 'Power',
   health: 'Health' };
 
+// Functional occupations: households take roles at completed workplaces and provide
+// a village-wide bonus scaled by how many people actually do that job.
+export const SPECIALTIES = {
+  Teacher: { needs: ['school', 'brickschool', 'secondary'], desc: '+education from resident teachers' },
+  Nurse: { needs: ['clinic', 'hospital'], desc: '+care capacity from resident nurses' },
+  Trader: { needs: ['stalls', 'market', 'golosale'], desc: '+sale prices from local traders' },
+  Miller: { needs: ['chigayo'], desc: '+mill income from skilled millers' },
+  Fisher: { needs: ['fishery'], desc: '+chambo catch from fishers' },
+  Herder: { needs: ['kraal'], desc: '+herd carrying capacity from herders' },
+  'Police officer': { needs: ['police'], desc: '+security from resident officers' },
+  Artisan: { needs: ['kiln', 'cementworks', 'workshop'], desc: '+construction gang speed' },
+  'Factory worker': { needs: ['factory'], desc: '+factory output' },
+};
+
+// Civic campaigns: deliberate, time-limited counterplay against hazards and slumps.
+export const CIVIC = {
+  cleanup: { name: 'Sanitation Cleanup Drive', cost: 220000, months: 3, cooldown: 9,
+    desc: '+12 sanitation coverage and lower cholera risk for 3 months.' },
+  literacyDrive: { name: 'Adult Literacy Classes', cost: 300000, months: 3, cooldown: 9,
+    desc: '+10 education and +4 happiness while classes run.' },
+  marketInspect: { name: 'Market Inspection & Weights', cost: 180000, months: 2, cooldown: 6,
+    desc: '+4% on all crop sales and softer price shocks for 2 months.' },
+  grainRelease: { name: 'Community Grain Relief', cost: 350000, months: 0, cooldown: 6,
+    desc: 'Immediately halve current hunger and lift food happiness.' },
+};
+
 export const LEVIES = [
   { name: 'None (0%)', income: 1, happiness: 0 },
   { name: 'Modest (4%)', income: 1.18, happiness: -4 },
