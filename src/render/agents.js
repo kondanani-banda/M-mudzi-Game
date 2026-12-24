@@ -162,14 +162,15 @@ export class Agents {
   spot(b) {
     const d = BUILDINGS[b.type];
     const open = ['field', 'stalls', 'woodlot', 'kraal', 'market'].includes(b.type);
-    if (open) return [b.x + 0.6 + Math.random() * (d.w - 1.2), b.z + 0.6 + Math.random() * (d.h - 1.2)];
-    return [b.x + 0.3 + Math.random() * (d.w - 0.6), b.z + d.h + 0.1 + Math.random() * 0.6];
+    if (open) return [b.x + 0.6 + rnd() * (d.w - 1.2), b.z + 0.6 + rnd() * (d.h - 1.2)];
+    return [b.x + 0.3 + rnd() * (d.w - 0.6), b.z + d.h + 0.1 + rnd() * 0.6];
   }
 
   sync(state) {
     const key = `${state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}`;
     if (key === this.key) return;
     this.key = key;
+    reseed((state.seed || 265) + 77);
     const ready = state.buildings.filter((b) => b.progress >= 1);
     const of = (...types) => ready.filter((b) => types.includes(b.type));
     this.places = {
@@ -214,7 +215,7 @@ export class Agents {
       const [x, z] = this.spot(home);
       mesh.position.set(x, 0, z);
       this.group.add(mesh);
-      this.animals.push({ mesh, home: [x, z], to: [x, z], wait: Math.random() * 3 });
+      this.animals.push({ mesh, home: [x, z], to: [x, z], wait: rnd() * 3 });
     }
   }
 
@@ -228,17 +229,17 @@ export class Agents {
     mesh.userData.villager = i;
     this.group.add(mesh);
     this.villagers.push({
-      mesh, child, home, pos, path: [], wait: Math.random() * 3, step: 0,
+      mesh, child, home, pos, path: [], wait: rnd() * 3, step: 0,
       name: `${FIRST[(i * 7) % FIRST.length]} ${LAST[(i * 5) % LAST.length]}`,
       age: child ? 6 + (i % 9) : 18 + ((i * 13) % 45),
-      activity: 'At home', speed: 1.1 + Math.random() * 0.5,
+      activity: 'At home', speed: 1.1 + rnd() * 0.5,
     });
   }
 
   // Daily schedule: water at dawn, fields or school, market, then home.
   plan(v, i) {
     const h = this.hour;
-    const pick = (list) => list[Math.floor(Math.random() * list.length)];
+    const pick = (list) => list[Math.floor(rnd() * list.length)];
     let kind = 'home';
     let activity = 'Resting at home';
     if (h >= 5 && h < 8) {
@@ -257,7 +258,7 @@ export class Agents {
     let place = kind === 'home' ? v.home : pick(this.places[kind] || []);
     if (!place) [place, activity] = [v.home, kind === 'school' ? 'At home (no school yet)' : 'Helping at home'];
     v.activity = activity;
-    const to = place ? this.spot(place) : [24 + Math.random() * 12, 24 + Math.random() * 10];
+    const to = place ? this.spot(place) : [24 + rnd() * 12, 24 + rnd() * 10];
     v.path = findPath(this.blocked, v.pos, to);
   }
 
@@ -278,9 +279,9 @@ export class Agents {
         if (v.wait <= 0 && planned < 2) {
           planned += 1;
           this.plan(v, i);
-          v.wait = 2 + Math.random() * 6;
+          v.wait = 2 + rnd() * 6;
         } else if (v.child && /football|school/.test(v.activity)) {
-          v.path = [[v.pos[0] + (Math.random() - 0.5) * 1.6, v.pos[1] + Math.random() * 0.8 - 0.3]];
+          v.path = [[v.pos[0] + (rnd() - 0.5) * 1.6, v.pos[1] + rnd() * 0.8 - 0.3]];
         }
         return;
       }
@@ -319,8 +320,8 @@ export class Agents {
     for (const a of this.animals) {
       a.wait -= move;
       if (a.wait <= 0) {
-        a.wait = 1 + Math.random() * 5;
-        a.to = [a.home[0] + (Math.random() - 0.5) * 2, a.home[1] + Math.random() - 0.3];
+        a.wait = 1 + rnd() * 5;
+        a.to = [a.home[0] + (rnd() - 0.5) * 2, a.home[1] + rnd() - 0.3];
       }
       const dx = a.to[0] - a.mesh.position.x;
       const dz = a.to[1] - a.mesh.position.z;

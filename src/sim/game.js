@@ -13,7 +13,7 @@ export const BAGS_PER_FIELD = 6;
 export const FUEL_PRICE = 2500;
 export const MILL_FUEL = 60;
 export const GANYU_GANG = 40;
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const fmt = (n) => Math.round(n).toLocaleString('en-US');
@@ -30,6 +30,28 @@ function rand(state) {
 export function log(state, text, level = 'info', icon = 'info') {
   state.log.unshift({ id: state.nextId++, text, level, icon, year: state.year, month: state.month });
   state.log.length = Math.min(state.log.length, 40);
+}
+
+// ---------------------------------------------------------------- Storage
+
+export const stockTotal = (state) => Object.values(state.stock).reduce((sum, v) => sum + (v || 0), 0);
+export const freeStorage = (state) => Math.max(0, state.storage - stockTotal(state));
+
+// All produce shares one village storage capacity; anything over it spoils.
+export function addStock(state, good, kg) {
+  const kept = Math.max(0, Math.min(kg, freeStorage(state)));
+  if (kept > 0) state.stock[good] = (state.stock[good] || 0) + kept;
+  return kept;
+}
+
+export function capStock(state) {
+  const total = stockTotal(state);
+  if (total <= state.storage) return 0;
+  const spare = total - state.storage;
+  const keep = state.storage / total;
+  for (const good of Object.keys(state.stock)) state.stock[good] *= keep;
+  log(state, `${fmt(spare)} kg of produce spoiled: build more grain storage`, 'warn', 'food');
+  return spare;
 }
 
 // ---------------------------------------------------------------- Buildings
@@ -200,7 +222,7 @@ export function maizeBuyPrice(state) {
 export function buyMaize(state, kg) {
   const cost = kg * maizeBuyPrice(state);
   if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
-  if (state.stock.maize + kg > state.storage) return { ok: false, reason: 'No storage space left' };
+  if (kg > freeStorage(state)) return { ok: false, reason: 'No storage space left' };
   state.money -= cost;
   state.stock.maize += kg;
   log(state, `Bought ${fmt(kg)} kg of maize from ADMARC`, 'info', 'food');
@@ -361,9 +383,8 @@ function farm(state, ratio) {
     if (state.armyworm && f.crop === 'maize') kg *= 0.6;
     if (f.offSeason) kg *= 0.5;
     kg = Math.round(kg * Math.min(1, f.months / 4));
-    if (crop.store === 'maize') state.stock.maize += Math.round(kg * crop.feeds);
-    else state.stock[crop.store] += kg;
-    state.harvested += kg;
+    const stored = addStock(state, crop.store, Math.round(kg * (crop.feeds ?? 1)));
+    state.harvested += stored;
     let soilChange = crop.legume ? 1.2 : -1.1 * (crop.drains || 1);
     if (f.fertilised) soilChange += 0.6;
     // Fertility is an average across the district's fields.
@@ -390,11 +411,7 @@ function feed(state) {
   state.hunger = Math.max(0, shortfall);
   if (state.hunger > 0.15 && was <= 0.15) log(state, 'Njala! Food stores are empty — families are going hungry', 'bad', 'food');
   state.stock.maize *= 1 - storageLossRate(state);
-  const spare = state.stock.maize - state.storage;
-  if (spare > 0) {
-    state.stock.maize = state.storage;
-    log(state, `${fmt(spare)} kg of maize spoiled: build more grain storage`, 'warn', 'food');
-  }
+  capStock(state);
 }
 
 function economy(state, ratio) {
@@ -417,7 +434,7 @@ function economy(state, ratio) {
     }
     if (b.type === 'fishery') {
       const catchKg = Math.round(350 * ratio * (rainy ? 0.7 : 1));
-      state.stock.chambo += catchKg;
+      addStock(state, 'chambo', catchKg);
     }
     if (b.type === 'kiln' && !rainy) {
       if (state.forest > 5) {
@@ -546,7 +563,32 @@ function baseState(seed) {
     soil: 74, forest: 80, hunger: 0, ganyu: 0, drive: 0, drought: false, armyworm: false,
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], log: [],
+    history: [], showAnnualReport: true,
+    policies: { levy: 0, extension: false, grainBank: false },
   };
+}
+
+// Bring older saves up to the current schema so new features never orphan a game.
+export function migrate(data) {
+  if (!data || typeof data !== 'object' || typeof data.year !== 'number') return null;
+  const base = baseState(data.seed ?? 265);
+  const out = { ...base, ...data };
+  out.stock = { ...base.stock, ...(data.stock || {}) };
+  out.prices = { ...base.prices, ...(data.prices || {}) };
+  out.policies = { ...base.policies, ...(data.policies || {}) };
+  out.buildings = Array.isArray(data.buildings) ? data.buildings : [];
+  out.log = Array.isArray(data.log) ? data.log : [];
+  out.history = Array.isArray(data.history) ? data.history : [];
+  for (const b of out.buildings) {
+    if (b.type === 'field') {
+      b.soil ??= 1;
+      b.lastCrop ??= null;
+      b.fallow ??= false;
+      b.rotationBonus ??= 0;
+    }
+  }
+  out.version = SAVE_VERSION;
+  return out;
 }
 
 const VILLAGE = [

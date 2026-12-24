@@ -390,8 +390,6 @@ export class World {
   makeGhost() {
     this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 0.35, 1), new THREE.MeshBasicMaterial({ color: '#52e06a', transparent: true, opacity: 0.45, depthWrite: false }));
     this.ghost.visible = false;
-    this.grid = new THREE.GridHelper(1, 1);
-    this.grid.visible = false;
     const lines = [];
     for (let x = 0; x <= MAP_W; x++) lines.push(x, 0.05, 0, x, 0.05, MAP_H);
     for (let z = 0; z <= MAP_H; z++) lines.push(0, 0.05, z, MAP_W, 0.05, z);

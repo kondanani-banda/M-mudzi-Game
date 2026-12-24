@@ -67,8 +67,12 @@ function action(name, arg) {
     case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1)); break;
     case 'load': {
       const data = storage(() => JSON.parse(localStorage.getItem(SAVE_KEY)), null);
-      if (data?.version === sim.SAVE_VERSION) begin(data);
-      else notify('No compatible save found');
+      const old = data?.version ?? 0;
+      const migrated = sim.migrate(data);
+      if (migrated) {
+        begin(migrated);
+        if (old < sim.SAVE_VERSION) notify(`Save upgraded from version ${old}`);
+      } else notify('No compatible save found');
       break;
     }
     case 'save': save(); hud.modal(null); break;
@@ -163,7 +167,9 @@ minimap.addEventListener('click', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT') return;
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  // Let Space activate a focused button instead of also toggling pause.
+  if (e.code === 'Space' && e.target.tagName === 'BUTTON') return;
   if (e.code === 'Space') { e.preventDefault(); ui.speed = ui.speed ? 0 : 1; }
   else if (e.key === '1') ui.speed = 1;
   else if (e.key === '2') ui.speed = 3;
