@@ -189,6 +189,41 @@ export const ROAD_DEFS = {
     desc: 'Spans a river tile between two banks. Connects fields across the water.' },
 };
 
+// Age-of-Empires-style research: prerequisites, research time and mutually exclusive branches.
+export const TECH = {
+  thatch_craft: { name: 'Improved Thatch', era: 1, cost: 120000, months: 2, branch: 'building',
+    desc: '+20 housing in every traditional compound and 20% cheaper huts.' },
+  brick_tech: { name: 'Kiln Brickmaking', era: 1, cost: 400000, months: 2, branch: 'building',
+    needs: ['kiln'], desc: '+25% bricks from kilns and 15% fewer bricks needed for masonry.' },
+  village_granary: { name: 'Raised Granary Craft', era: 1, cost: 180000, months: 1, needs: ['crib'],
+    desc: 'Raised nkhokwe design cuts storage losses by 25%.' },
+  oxen_tech: { name: 'Oxen Husbandry', era: 1, cost: 250000, months: 2, branch: 'tillage',
+    needs: ['kraal'], desc: 'Mare, draft and ridging teams cut field labour by 10%.' },
+  literacy: { name: 'Community Literacy', era: 2, cost: 600000, months: 2, needs: ['school'],
+    desc: '+10% education and +5 happiness across the village.' },
+  coop_tech: { name: 'Village Cooperative', era: 2, cost: 800000, months: 2, needs: ['hall'],
+    desc: '+5% on all crop sales and 25% larger VSLA lending pool.' },
+  solar_tech: { name: 'Solar Electrification', era: 2, cost: 1200000, months: 2, branch: 'energy',
+    needs: ['solargrid'], desc: '+25% solar mini-grid income and 25% less mill diesel.' },
+  diesel_tech: { name: 'Diesel Engine Tuning', era: 2, cost: 700000, months: 2, branch: 'energy',
+    needs: ['chigayo'], desc: '+15% maize mill income and 40% less diesel burned.' },
+  tractor_tech: { name: 'Tractor Mechanics', era: 2, cost: 900000, months: 2, branch: 'tillage',
+    needs: ['depot'], desc: 'Small tractor yields a further +10% on every harvest.' },
+  irrigation_tech: { name: 'Treadle Irrigation', era: 2, cost: 1400000, months: 3, needs: ['borehole'],
+    desc: 'Irrigation costs 25% less and dimba harvests yield +15%.' },
+  sanitation_tech: { name: 'Clean Water & Latrines', era: 2, cost: 850000, months: 2, branch: 'health',
+    needs: ['latrine'], desc: '+30% sanitation capacity from VIP latrines.' },
+  health_tech: { name: 'Community Health Workers', era: 2, cost: 1100000, months: 2, branch: 'health',
+    needs: ['clinic'], desc: '+25% care capacity from clinics and hospitals.' },
+  processing_tech: { name: 'Agro-Processing Skills', era: 3, cost: 2500000, months: 3, needs: ['market'],
+    desc: '+25% factory income and +5% on tobacco and cotton.' },
+  civic_tech: { name: 'District Civic Pride', era: 3, cost: 3000000, months: 3, needs: ['secondary'],
+    desc: '+8 happiness and +15% market levy income.' },
+};
+
+export const TECH_BRANCHES = { building: 'Building', tillage: 'Tillage', energy: 'Power',
+  health: 'Health' };
+
 export const LEVIES = [
   { name: 'None (0%)', income: 1, happiness: 0 },
   { name: 'Modest (4%)', income: 1.18, happiness: -4 },

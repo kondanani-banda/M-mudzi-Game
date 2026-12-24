@@ -3,7 +3,7 @@
 
 import {
   BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS,
-  ROAD_DEFS, SERVICE_GROUPS, SURNAMES, TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
+  ROAD_DEFS, SERVICE_GROUPS, SURNAMES, TECH, TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
@@ -155,11 +155,16 @@ export function canPlace(state, type, x, z) {
   return { ok: true };
 }
 
+export const hasTech = (state, key) => Boolean(state.tech?.includes(key));
+
 export function affordability(state, type) {
   const def = BUILDINGS[type];
   if (def.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${def.tier}` };
-  if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
-  if (state.bricks < (def.bricks || 0)) return { ok: false, reason: 'Not enough bricks (build a kiln)' };
+  let cost = def.cost, bricks = def.bricks || 0;
+  if (type === 'hut' && hasTech(state, 'thatch_craft')) cost = Math.round(cost * 0.8);
+  if (bricks && hasTech(state, 'brick_tech')) bricks = Math.round(bricks * 0.85);
+  if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
+  if (state.bricks < bricks) return { ok: false, reason: 'Not enough bricks (build a kiln)' };
   return { ok: true };
 }
 
@@ -179,8 +184,8 @@ export function build(state, type, x, z) {
   const place = canPlace(state, type, x, z);
   if (!place.ok) return place;
   const def = BUILDINGS[type];
-  state.money -= def.cost;
-  state.bricks -= def.bricks || 0;
+  state.money -= type === 'hut' && hasTech(state, 'thatch_craft') ? Math.round(def.cost * 0.8) : def.cost;
+  state.bricks -= (def.bricks && hasTech(state, 'brick_tech')) ? Math.round(def.bricks * 0.85) : def.bricks || 0;
   const b = addBuilding(state, type, x, z, { progress: 0 });
   log(state, `Construction started: ${def.name}`, 'info', 'build');
   refresh(state);
@@ -377,7 +382,7 @@ export function cancelConstruction(state) {
 export function fieldNeed(state, b) {
   const busyMonth = [10, 11, 0, 3].includes(state.month);
   return (busyMonth ? BUILDINGS.field.workers * 1.4 : BUILDINGS.field.workers * 0.4)
-    * PLOUGH[state.plough].labor;
+    * PLOUGH[state.plough].labor * (hasTech(state, 'oxen_tech') ? 0.9 : 1);
 }
 
 export function labour(state) {
@@ -471,7 +476,9 @@ export function refresh(state) {
   const pop = Math.max(1, state.pop);
   const power = list.some((b) => b.type === 'solargrid');
   state.power = power;
-  state.housing = list.reduce((s, b) => s + (BUILDINGS[b.type].housing || 0), 0);
+  const thatch = hasTech(state, 'thatch_craft');
+  state.housing = list.reduce((s, b) => s + (BUILDINGS[b.type].housing || 0)
+    + (thatch && (b.type === 'hut' || b.type === 'brickhouse') ? 20 : 0), 0);
   const cov = {};
   for (const group of Object.keys(SERVICE_GROUPS)) cov[group] = Math.round(localCoverage(state, group) * 100);
   state.coverage = cov;
@@ -484,11 +491,13 @@ export function refresh(state) {
     return s + d.water * (b.type === 'well' && lateDry ? 0.4 : 1);
   }, 0);
   state.water = Math.round(clamp(30 + (waterCap / pop) * 100) * 0.65 + clamp(30 + cov.water * 0.7) * 0.35);
-  const sanitation = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].sanitation || 0), 0) / pop);
-  const care = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].health || 0), 0) / pop);
+  const sanitTech = hasTech(state, 'sanitation_tech') ? 1.3 : 1;
+  const healthTech = hasTech(state, 'health_tech') ? 1.25 : 1;
   const has = (t) => list.some((b) => b.type === t);
-  const education = ((has('school') || has('brickschool') ? 0.6 : 0) + (has('secondary') ? 0.4 : 0)) * 0.5
-    + (cov.education / 100) * 0.5;
+  const sanitation = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].sanitation || 0) * (b.type === 'latrine' ? sanitTech : 1), 0) / pop);
+  const care = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].health || 0) * healthTech, 0) / pop);
+  const education = clamp((((has('school') || has('brickschool') ? 0.6 : 0) + (has('secondary') ? 0.4 : 0)) * 0.5
+    + (cov.education / 100) * 0.5) + (hasTech(state, 'literacy') ? 0.1 : 0));
   state.health = Math.round(clamp(20 + state.water * 0.32
     + (care * 0.65 + (cov.health / 100) * 0.35) * 25
     + (sanitation * 0.65 + (cov.sanitation / 100) * 0.35) * 15
@@ -498,14 +507,16 @@ export function refresh(state) {
   state.education = Math.round(education * 100);
   state.happiness = Math.round(clamp(state.foodHappiness * 0.45 + state.water * 0.2 + state.health * 0.2
     + education * 10 + (cov.security / 100) * 7
+    + (hasTech(state, 'literacy') ? 5 : 0) + (hasTech(state, 'civic_tech') ? 8 : 0)
     + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
-  state.storage = 8000 + list.reduce((s, b) => s + (BUILDINGS[b.type].storage || 0), 0);
+  state.storage = 8000 + list.reduce((s, b) => s + (BUILDINGS[b.type].storage || 0), 0) * (hasTech(state, 'village_granary') ? 1.25 : 1);
   return state;
 }
 
 export function storageLossRate(state) {
   const base = countDone(state, 'silo') ? 0.008 : countDone(state, 'crib') ? 0.018 : 0.045;
-  return (isRainy(state.month) ? base * 1.5 : base) * (state.policies?.grainBank ? 0.5 : 1);
+  return (isRainy(state.month) ? base * 1.5 : base) * (state.policies?.grainBank ? 0.5 : 1)
+    * (hasTech(state, 'village_granary') ? 0.75 : 1);
 }
 
 // How many months the current stores can feed the village at current population,
@@ -531,6 +542,8 @@ export function salePrice(state, good) {
   const roadBonus = Math.min(0.12, ((state.roads?.length || 0) + (state.bridges?.length || 0) * 2) * 0.002);
   let p = GOODS[good].price * state.prices[good] * TRANSPORT[state.transport].bonus * (1 + roadBonus);
   if (countDone(state, 'market')) p *= 1.08;
+  if (hasTech(state, 'coop_tech')) p *= 1.05;
+  if (hasTech(state, 'processing_tech') && (good === 'tobacco' || good === 'cotton')) p *= 1.05;
   if ((good === 'tobacco' || good === 'cotton') && countDone(state, 'auction')) p *= 1.15;
   if (good === 'tobacco' && !isAuctionOpen(state.month)) p *= 0.6; // private vendors lowball
   if (isRainy(state.month)) p *= 0.85 + 0.15 * Math.min(1, TRANSPORT[state.transport].mud + roadBonus);
@@ -601,7 +614,8 @@ export function setGanyu(state, delta) {
   return { ok: true };
 }
 
-export const loanLimit = (state) => (countDone(state, 'hall') ? 1.5 : 1) * (state.microfinance ? 3000000 : 900000);
+export const loanLimit = (state) => (countDone(state, 'hall') ? 1.5 : 1)
+  * (state.microfinance ? 3000000 : 900000) * (hasTech(state, 'coop_tech') ? 1.25 : 1);
 export const interestRate = (state) => (state.microfinance ? 0.025 : 0.05);
 
 export function takeLoan(state, amount) {
@@ -640,7 +654,8 @@ export const upgradeEnergy = (state) => upgrade(state, 'energy', ENERGY);
 
 export function buyFlag(state, flag) {
   const offers = {
-    irrigation: { cost: 1600000, tier: 2, text: 'Treadle pumps and canals: a second dry-season (dimba) harvest' },
+    irrigation: { cost: Math.round(1600000 * (hasTech(state, 'irrigation_tech') ? 0.75 : 1)),
+      tier: 2, text: 'Treadle pumps and canals: a second dry-season (dimba) harvest' },
     microfinance: { cost: 1200000, tier: 2, text: 'A microfinance branch opens: larger, cheaper loans' },
     paved: { cost: PAVE_COST, tier: 3, text: 'The main road is now tarmac' },
   };
@@ -736,6 +751,8 @@ export const ACHIEVEMENTS = [
     test: (s) => s.pop >= 800 && grainRunway(s).months >= 9 && s.hunger === 0 },
   { id: 'green_boma', name: 'Miombo Steward', desc: 'Keep 70% forest cover to year 5',
     test: (s) => s.forest >= 70 && s.year >= 5 },
+  { id: 'scholar', name: 'Holders of Knowledge', desc: 'Complete 4 different fields of study',
+    test: (s) => (s.tech?.length || 0) >= 4 },
   { id: 'debt_free', name: 'Out of Debt', desc: 'MK 3M in the bank with no loans by year 4',
     test: (s) => s.year >= 4 && s.debt === 0 && s.money >= 3000000 },
   { id: 'trading_centre', name: 'Malonda', desc: 'Grow into a Trading Centre', test: (s) => s.tier >= 2 },
@@ -787,6 +804,9 @@ function farm(state, ratio) {
     kg *= f.fertilised ? 1.3 : 0.85;
     kg *= 1 + (f.rotationBonus || 0);
     if (state.policies?.extension) kg *= 1.08;
+    if (hasTech(state, 'oxen_tech')) kg *= 1.08;
+    if (hasTech(state, 'tractor_tech')) kg *= 1.1;
+    if (f.offSeason && hasTech(state, 'irrigation_tech')) kg *= 1.15;
     if (state.drought && !crop.hardy && !state.irrigation) kg *= 0.65;
     if (state.armyworm && f.crop === 'maize') kg *= 0.6;
     if (f.offSeason) kg *= 0.5;
@@ -830,7 +850,9 @@ function feed(state) {
 
 function economy(state, ratio) {
   const rainy = isRainy(state.month);
-  let income = Math.round(state.pop * 90 * (LEVIES[state.policies?.levy ?? 0]?.income ?? 1)); // market levies and household contributions
+  const baseLevy = (LEVIES[state.policies?.levy ?? 0]?.income ?? 1) - 1;
+  let income = Math.round(state.pop * 90 * (1 + baseLevy * (hasTech(state, 'civic_tech') ? 1.15 : 1))
+    * (hasTech(state, 'civic_tech') ? 1.15 : 1)); // market levies, VSLA thrift and household contributions
   let upkeep = 0;
   for (const [key, offer] of Object.entries(POLICY_OFFERS)) if (state.policies?.[key]) upkeep += offer.upkeep;
   upkeep += (state.bridges?.length || 0) * 5000;
@@ -845,10 +867,12 @@ function economy(state, ratio) {
       earn *= Math.max(0.25, Math.min(2.5, (h.cattle / 10) * 0.5 + (h.goats / 24) * 0.3 + (h.chickens / 50) * 0.2));
     }
     if (b.type === 'chigayo') {
+      const burn = Math.round(MILL_FUEL * (hasTech(state, 'diesel_tech') ? 0.6 : 1));
+      if (hasTech(state, 'diesel_tech')) earn *= 1.15;
       if (state.power) earn *= 1.25;
-      else if (state.fuel >= MILL_FUEL) state.fuel -= MILL_FUEL;
+      else if (state.fuel >= burn) state.fuel -= burn;
       else {
-        earn *= state.fuel / MILL_FUEL;
+        earn *= state.fuel / burn;
         state.fuel = 0;
         log(state, 'Maize Mill has run out of diesel', 'warn', 'fire');
       }
@@ -859,11 +883,13 @@ function economy(state, ratio) {
     }
     if (b.type === 'kiln' && !rainy) {
       if (state.forest > 5) {
-        state.bricks += Math.round(8000 * staff);
+        state.bricks += Math.round(8000 * staff * (hasTech(state, 'brick_tech') ? 1.25 : 1));
         state.forest = clamp(state.forest - 0.9);
       }
     }
     b.profit = Math.round(earn);
+    if (hasTech(state, 'solar_tech') && b.type === 'solargrid') b.profit = Math.round(b.profit * 1.25);
+    if (hasTech(state, 'processing_tech') && ['factory', 'ginnery', 'tobaccobarn'].includes(b.type)) b.profit = Math.round(b.profit * 1.25);
     income += b.profit;
   }
   if (state.ganyu > 0) upkeep += state.ganyu * 90000;
@@ -891,7 +917,7 @@ function environment(state) {
 }
 
 function construct(state) {
-  const speed = isRainy(state.month) ? 0.75 : 1.15;
+  const speed = (isRainy(state.month) ? 0.75 : 1.15) * (hasTech(state, 'thatch_craft') ? 1.15 : 1);
   for (const b of state.buildings) {
     if (b.progress >= 1) continue;
     b.progress = Math.min(1, b.progress + speed / BUILDINGS[b.type].time);
@@ -1032,6 +1058,7 @@ function demographics(state) {
 export function advanceMonth(state) {
   state.month = (state.month + 1) % 12;
   if (state.month === 0) state.year += 1;
+  researchProgress(state);
   construct(state);
   refresh(state);
   events(state);
@@ -1062,6 +1089,44 @@ export function advanceMonth(state) {
   return state;
 }
 
+export function techStatus(state, key) {
+  const t = TECH[key];
+  if (!t) return { ok: false, reason: 'Unknown field of study' };
+  if (hasTech(state, key)) return { ok: false, reason: 'Already researched' };
+  if (state.research) return { ok: false, reason: `Already researching ${TECH[state.research.key].name}` };
+  if (t.era > state.tier) return { ok: false, reason: `Unlocks at tier ${t.era}` };
+  const blocked = (t.needs || []).find((need) => !countDone(state, need));
+  if (blocked) return { ok: false, reason: `Requires a ${BUILDINGS[blocked].name}` };
+  if (t.branch && state.tech.some((k) => TECH[k]?.branch === t.branch)) {
+    return { ok: false, reason: 'A rival study in this branch is already complete' };
+  }
+  if (state.money < t.cost) return { ok: false, reason: 'Not enough kwacha' };
+  return { ok: true };
+}
+
+export function startResearch(state, key) {
+  const check = techStatus(state, key);
+  if (!check.ok) return check;
+  const t = TECH[key];
+  state.money -= t.cost;
+  state.research = { key, months: t.months };
+  log(state, `Research started: ${t.name} (${t.months} mo)`, 'info', 'tech');
+  return { ok: true };
+}
+
+function researchProgress(state) {
+  if (!state.research) return;
+  const r = state.research;
+  r.months -= 1;
+  if (r.months <= 0) {
+    state.tech.push(r.key);
+    const t = TECH[r.key];
+    log(state, `Research complete: ${t.name} — ${t.desc}`, 'good', 'tech');
+    state.research = null;
+    refresh(state);
+  }
+}
+
 // ---------------------------------------------------------------- Scenarios
 
 function baseState(seed) {
@@ -1075,6 +1140,7 @@ function baseState(seed) {
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
     herd: { cattle: 10, goats: 24, chickens: 50 },
     families: [], migration: 0, emigration: 0, remittances: 0, coverage: {}, staffRatio: 1,
+    tech: [], research: null,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
@@ -1097,6 +1163,8 @@ export function migrate(data) {
   out.bridges = Array.isArray(data.bridges) ? data.bridges : [];
   out.herd = { ...base.herd, ...(data.herd || {}) };
   out.families = Array.isArray(data.families) ? data.families : [];
+  out.tech = Array.isArray(data.tech) ? data.tech : [];
+  out.research = data.research && typeof data.research === 'object' ? data.research : null;
   for (const b of out.buildings) {
     if (b.type === 'field') {
       b.soil ??= base.soil;

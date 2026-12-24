@@ -1,7 +1,8 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
   BUILDINGS, CATEGORIES, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PLOUGH, POLICY_OFFERS,
-  ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TIERS, TRANSPORT, PAVE_COST, isAuctionOpen, isLean, isRainy,
+  ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TECH, TECH_BRANCHES, TIERS, TRANSPORT, PAVE_COST,
+  isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
@@ -28,6 +29,7 @@ const MENU = [
     ['livestock', 'farm', 'Livestock<br>& Herd'],
   ] },
   { title: 'Tech & Upgrades', items: [
+    ['tech', 'star', 'Research<br>Tree'],
     ['irrigation', 'irrigation', 'Irrigation'], ['energy', 'solar', 'Solar Grid'], ['kiln', 'kiln', 'Brick Kiln'],
     ['finance', 'micro', 'Microfinance'], ['works', 'build', 'Works /<br>Bulk'],
   ] },
@@ -104,6 +106,26 @@ function market(state, good) {
 }
 
 const PANELS = {
+  tech: (s) => {
+    const byEra = {};
+    for (const [k, t] of Object.entries(TECH)) {
+      const st = sim.techStatus(s, k);
+      const owned = sim.hasTech(s, k);
+      const active = s.research?.key === k;
+      const cls = owned ? 'up' : st.ok ? 'good' : 'dim';
+      const tag = owned ? 'Researched' : active ? `Studying (${s.research.months} mo)` : st.ok ? 'Available' : st.reason;
+      const card = `<div class="tech-card"><div class="row"><b>${t.name}</b><span class="${cls}">${esc(tag)}</span></div>
+        <p class="dim">${esc(t.desc)}</p>
+        <div class="row"><span>Era ${t.era}${t.branch ? ` · ${TECH_BRANCHES[t.branch]} branch` : ''}</span>
+        <b>MK ${fmt(t.cost)} · ${t.months} mo</b></div>
+        ${st.ok ? btn('research', 'Begin study', { arg: k }) : ''}</div>`;
+      (byEra[t.era] ||= []).push(card);
+    }
+    const active = s.research ? `<div class="row"><span>In progress</span><b>${TECH[s.research.key].name} (${s.research.months} mo)</b></div>` : '';
+    return ['Research & Skills', `${active}
+      <p class="dim">Study at your own pace while the village runs. Branching studies (Building, Tillage, Power, Health) are mutually exclusive — pick the path that fits your village.</p>
+      ${Object.entries(byEra).map(([era, cards]) => `<h4>Era ${era}</h4>${cards.join('')}`).join('')}`];
+  },
   maize: (s) => ['Maize (Chimanga)', `${market(s, 'maize')}
     <p class="dim">Families draw about ${fmt(s.pop * 2)} kg a month from community stores, ${fmt(s.pop * 3)} kg in the lean season (Jan–Mar). Harvest arrives in April.</p>
     <div class="row"><span>Storage</span><b>${fmt(s.stock.maize)} / ${fmt(s.storage)} kg</b></div>
@@ -373,6 +395,7 @@ export class HUD {
       stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (total store ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg)`),
       stat('hourglass', `<span class="${runwayTone}">${runway.months} mo</span>`, `Grain runway: ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
       stat('water', `${state.water}%`, `Clean water access · ${state.coverage?.water ?? 0}% of homes within a borehole/well radius`),
+      stat('tech', `${state.tech?.length || 0}`, state.research ? `Studying ${TECH[state.research.key].name} (${state.research.months} mo)` : 'Fields of study completed'),
       stat('sprout', `${Math.round(state.soil)}%`, 'Soil fertility'),
       stat('health', `${state.health}%`, 'Health index'),
       stat('food', `${state.foodHappiness}%`, 'Food happiness'),
@@ -414,6 +437,11 @@ export class HUD {
     if ((state.coverage?.water ?? 100) < 55) add('water', 'Remote compounds lack water', 'warn', 'open', 'water');
     if ((state.coverage?.health ?? 100) < 30 && state.pop > 400) add('clinic', 'Build a clinic within reach of homes', 'warn', 'open', 'services');
     if (l.idle > 40) add('community', `${l.idle} workers idle — assign or send out`, 'info', 'open', 'community');
+    if (!state.research && Object.keys(TECH).some((k) => sim.techStatus(state, k).ok)) {
+      const next = Object.keys(TECH).find((k) => sim.techStatus(state, k).ok);
+      add('star', `Research ready: ${TECH[next].name}`, 'good', 'tech');
+    }
+    if (state.research) add('star', `Studying ${TECH[state.research.key].name} — ${state.research.months} mo`, 'info', 'tech');
     if (state.drought) add('fire', 'Dry spell hurting crops', 'bad', 'open', 'irrigation');
     if (state.forest < 35 && !isRainy(state.month) && (state.herd.cattle + state.herd.goats) > 0) {
       add('farm', 'Livestock need fodder', 'warn', 'open', 'livestock');

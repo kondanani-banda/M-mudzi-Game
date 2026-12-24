@@ -151,6 +151,10 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   #tip { white-space: normal; width: 92vw; }
 }
 
+.tech-card { border: 1px solid #355048; border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; background: #162422; }
+.tech-card .row { gap: 8px; flex-wrap: wrap; }
+.tech-card p { margin: 3px 0; }
+
 /* Fit the whole action menu on laptop-width windows. */
 @media (max-width: 1300px) and (min-width: 1001px) {
   #menu { padding: 3px 2px 2px; }
