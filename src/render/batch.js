@@ -7,7 +7,7 @@
 // is cut into chunks and only the touched chunk is re-merged.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { MATERIAL } from './kit.js';
+import { MATERIAL, SOLID } from './kit.js';
 
 // Signs share one texture per wording, so every sign in the town can be an
 // instance of one mesh per wording: 17 draw calls for a whole city, however
@@ -204,7 +204,7 @@ export class BuildingBatch {
       entry.mesh.geometry.dispose();
       entry.mesh.geometry = merged;
     } else {
-      entry.mesh = new THREE.Mesh(merged, MATERIAL);
+      entry.mesh = new THREE.Mesh(merged, SOLID);
       entry.mesh.castShadow = true;
       entry.mesh.receiveShadow = true;
       entry.mesh.userData.chunk = key;

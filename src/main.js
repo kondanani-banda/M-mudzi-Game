@@ -8,7 +8,9 @@ import { HUD } from './ui/hud.js';
 import { drawMinimap } from './ui/minimap.js';
 
 const SAVE_KEY = 'mmudzi-save';
-const QUALITY_KEY = 'mmudzi-quality';
+// v2: the first release stored the automatically chosen tier under the old
+// key, which would now be mistaken for a pinned choice and freeze quality.
+const QUALITY_KEY = 'mmudzi-quality-v2';
 const MONTH_SECONDS = 20;
 
 let state = sim.createGame('centre');
@@ -17,19 +19,44 @@ let started = false;
 let toast = { text: '', until: 0 };
 
 const stage = document.getElementById('stage');
+
+function storage(fn, fallback) {
+  try { return fn(); } catch { return fallback; }
+}
+
+// ---- adaptive quality -------------------------------------------------------
+// The game measures its own frame time and drops detail (resolution, shadows,
+// scenery, crowd size) rather than letting a weak device stutter or crash.
+// Phones start low: their core counts say nothing about a tile-based GPU.
+function deviceEnv() {
+  return {
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory,
+    devicePixelRatio: window.devicePixelRatio || 1,
+    userAgent: navigator.userAgent,
+    coarsePointer: window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false,
+    screenWidth: window.screen?.width ?? window.innerWidth,
+  };
+}
+
+// 'auto' in storage means the governor decides; a tier name means the player
+// pinned it by tapping the badge.
+const savedQuality = storage(() => localStorage.getItem(QUALITY_KEY), null);
+let pinned = savedQuality && QUALITY[savedQuality] ? savedQuality : null;
+const governor = new PerfGovernor({ tier: pinned ?? detectTier(deviceEnv()) });
+if (pinned) governor.pause();
+
 let world;
 try {
-  world = new World(stage);
+  // The tier also decides what can only be chosen once: antialiasing (phones
+  // must not pay for 4x MSAA) and how finely the ground and woodland are built.
+  world = new World(stage, governor.quality);
 } catch (err) {
   document.getElementById('hud').innerHTML = '<div id="modal"><div class="box dialog"><h2>3D graphics unavailable</h2><p>M’mudzi needs WebGL. Please enable hardware acceleration or try another browser.</p></div></div>';
   throw err;
 }
 const agents = new Agents(world);
 const hud = new HUD(document.getElementById('hud'), { action });
-
-function storage(fn, fallback) {
-  try { return fn(); } catch { return fallback; }
-}
 const hasSave = () => storage(() => Boolean(localStorage.getItem(SAVE_KEY)), false);
 
 function save(quiet) {
@@ -41,26 +68,37 @@ function notify(text) {
   toast = { text, until: performance.now() + 2600 };
 }
 
-// ---- adaptive quality -------------------------------------------------------
-// The game measures its own frame time and drops detail (resolution, shadows,
-// scenery, crowd size) rather than letting a weak device stutter or crash.
-const saved = storage(() => localStorage.getItem(QUALITY_KEY), null);
-const governor = new PerfGovernor({ tier: saved && QUALITY[saved] ? saved : detectTier(navigator) });
 const badge = document.createElement('div');
 badge.id = 'perf';
-badge.title = 'Frames per second and graphics quality — chosen automatically';
+badge.title = 'Frames per second and graphics quality — tap to change';
 document.body.append(badge);
-badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}`;
 
 function applyQuality(tier, quality) {
   world.setQuality(quality);
   agents.setLimits(quality);
   badge.dataset.tier = tier;
-  storage(() => localStorage.setItem(QUALITY_KEY, tier), null);
+  badge.dataset.pinned = pinned ? '1' : '0';
   refreshWorld();
 }
 governor.onChange(applyQuality);
 applyQuality(governor.tier, governor.quality);
+
+// Tapping the badge cycles automatic → high → medium → low → minimum → automatic,
+// so a player can force a setting when their phone disagrees with the governor.
+const CYCLE = [null, 'high', 'medium', 'low', 'minimum'];
+badge.addEventListener('click', () => {
+  pinned = CYCLE[(CYCLE.indexOf(pinned) + 1) % CYCLE.length];
+  if (pinned) {
+    governor.pin(pinned);
+    governor.pause();
+  } else {
+    governor.resume();
+    applyQuality(governor.tier, governor.quality);
+  }
+  badge.dataset.pinned = pinned ? '1' : '0';
+  storage(() => localStorage.setItem(QUALITY_KEY, pinned ?? 'auto'), null);
+  notify(pinned ? `Graphics fixed to ${pinned}` : 'Graphics set to automatic');
+});
 
 // A lost context (GPU reset, driver hiccup) should recover instead of freezing.
 world.renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -69,7 +107,7 @@ world.renderer.domElement.addEventListener('webglcontextlost', (e) => {
   notify('Graphics context lost — recovering');
 });
 world.renderer.domElement.addEventListener('webglcontextrestored', () => {
-  governor.resume();
+  if (!pinned) governor.resume();
   world.resize();
   refreshWorld();
 });
@@ -266,6 +304,7 @@ function viewCorners() {
 let last = performance.now();
 let time = 0;
 let sinceHud = 1;
+let sinceMap = 1;
 let sinceBadge = 0;
 function frame(now) {
   // The governor sees the real frame time; the simulation gets a clamped one so
@@ -293,15 +332,18 @@ function frame(now) {
   sinceBadge += dt;
   if (sinceBadge > 0.5) {
     sinceBadge = 0;
-    badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}`;
+    const used = world.renderer.info.render;
+    badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}${pinned ? '*' : ''}`
+      + ` · ${used.calls} draws · ${Math.round(used.triangles / 1000)}k tris`;
   }
   sinceHud += dt;
-  const hudDue = sinceHud > 0.2;
+  const hudDue = sinceHud > 0.3;
   if (hudDue) sinceHud = 0;
-  if (hudDue || ui.placing) {
-    draw(hudDue);
-    if (hudDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
-  }
+  sinceMap += dt;
+  const mapDue = sinceMap > 0.6;
+  if (mapDue) sinceMap = 0;
+  if (hudDue || ui.placing) draw(hudDue);
+  if (mapDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
   requestAnimationFrame(frame);
 }
 

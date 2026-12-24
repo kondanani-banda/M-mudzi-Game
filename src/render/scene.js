@@ -5,9 +5,10 @@ import { BUILDINGS, isRainy } from '../sim/data.js';
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
-import { Kit, MATERIAL, reseed, rnd } from './kit.js';
+import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
 import { BuildingBatch } from './batch.js';
 import { createModel, cropMesh } from './models.js';
+import { QUALITY } from './perf.js';
 
 const smooth = (a, b, v) => {
   const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
@@ -108,14 +109,24 @@ function treeGeometry(kind, seed) {
 }
 
 export class World {
-  constructor(container) {
+  // `quality` decides the things that can only be chosen once, when the GPU
+  // context and the scenery are built: antialiasing (phones should not pay for
+  // 4x MSAA), how finely the ground is tessellated and how much scenery exists.
+  constructor(container, quality = QUALITY.high) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    // 1.5x is indistinguishable from 1.75x on this art style and cuts the
-    // number of shaded pixels by a quarter.
-    this.pixelRatio = Math.min(window.devicePixelRatio, 1.5);
+    this.rainDrops = quality.rain;
+    this.terrainScale = quality.terrain ?? 1;
+    this.vegScale = quality.vegetation ?? 1;
+    this.shadowHz = quality.shadowHz ?? 60;
+    this.smokeCap = quality.smoke ?? 60;
+    this.shadowClock = 0;
+    this.renderer = new THREE.WebGLRenderer({ antialias: quality.antialias === true, powerPreference: 'high-performance' });
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, quality.pixelRatio ?? 1.5);
     this.renderer.setPixelRatio(this.pixelRatio);
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = quality.shadows !== false;
+    // Shadow maps are refreshed on a schedule (see animate) instead of every
+    // frame; a static village needs none at all.
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     container.appendChild(this.renderer.domElement);
@@ -135,8 +146,8 @@ export class World {
     this.sun = new THREE.DirectionalLight('#ffe6bd', 2.5);
     this.sun.position.set(-4, 30, 40);
     this.sun.target.position.set(28, 0, 22);
-    this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(1536, 1536); // quarter the shadow-pass pixels of 2048
+    this.sun.castShadow = quality.shadows !== false;
+    this.sun.shadow.mapSize.set(quality.shadowSize || 512, quality.shadowSize || 512);
     Object.assign(this.sun.shadow.camera, { left: -42, right: 42, top: 38, bottom: -38, near: 1, far: 110 });
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.03;
@@ -189,22 +200,25 @@ export class World {
     if (!q) return;
     const previous = this.quality;
     this.quality = q;
+    this.shadowHz = q.shadowHz ?? 60;
+    this.smokeCap = Math.min(this.smoke.length, q.smoke ?? 0);
     const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
     if (ratio !== this.pixelRatio) {
       this.pixelRatio = ratio;
       this.renderer.setPixelRatio(ratio);
       this.resize();
     }
-    if (q.shadows !== this.renderer.shadowMap.enabled) {
-      this.renderer.shadowMap.enabled = q.shadows;
-      this.sun.castShadow = q.shadows;
+    const shadowsOn = q.shadows !== false;
+    if (shadowsOn !== this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.enabled = shadowsOn;
+      this.sun.castShadow = shadowsOn;
       // Toggling shadows changes every program's defines.
       this.scene.traverse((o) => {
         if (!o.material) return;
         for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.needsUpdate = true;
       });
     }
-    const size = q.shadows ? q.shadowSize : 0;
+    const size = shadowsOn ? q.shadowSize : 0;
     if (size && this.sun.shadow.mapSize.x !== size) {
       this.sun.shadow.mapSize.set(size, size);
       this.sun.shadow.map?.dispose();
@@ -213,17 +227,19 @@ export class World {
     if (q.vegetation !== previous?.vegetation) {
       for (const { list, mesh } of this.vegetation) this.thinVegetation(list, mesh, q.vegetation);
     }
-    const drops = Math.max(120, Math.round(2600 * q.rain));
+    const drops = Math.min(this.rainDrops, Math.max(120, Math.round(q.rain)));
     this.rain.geometry.setDrawRange(0, drops * 2);
   }
 
   thinVegetation(list, mesh, factor) {
-    if (factor >= 1) {
+    // The scene was built at this.vegScale, so a factor is relative to that.
+    const relative = this.vegScale ? factor / this.vegScale : factor;
+    if (relative >= 1) {
       mesh.count = list.length;
       return;
     }
     // Instances are in random order, so the first N are spread over the map.
-    mesh.count = Math.max(1, Math.round(list.length * factor));
+    mesh.count = Math.max(1, Math.round(list.length * relative));
   }
 
   resize() {
@@ -245,7 +261,8 @@ export class World {
     // 1.75 quads per unit keeps the road edges and the hill smooth while
     // halving the triangles the GPU has to push (2.5 was ~420k triangles just
     // for the ground).
-    const geo = new THREE.PlaneGeometry(w, d, Math.round(w * 1.75), Math.round(d * 1.75));
+    const seg = 1.75 * this.terrainScale;
+    const geo = new THREE.PlaneGeometry(w, d, Math.round(w * seg), Math.round(d * seg));
     geo.rotateX(-Math.PI / 2);
     geo.translate(x0 + w / 2, 0, z0 + d / 2);
     const pos = geo.attributes.position;
@@ -363,7 +380,7 @@ export class World {
     const add = (kind, x, z, s) => spots[kind].push({ x, z, y: heightAt(x, z) - 0.04, s, r: rnd() * Math.PI * 2, keep: rnd() });
     for (const [x, z, s] of [[18.5, 8, 1.25], [1, 20, 1.0], [-6, 36, 0.9], [57, 40, 1.1], [62, 6, 1]]) add('baobab', x, z, s);
     for (const [x, z] of [[24, 13], [23.4, 14.4], [51, 42], [44, 3], [49, 6]]) add('palm', x, z, 1);
-    for (let i = 0; i < 1800; i++) {
+    for (let i = 0, n = Math.round(1800 * this.vegScale); i < n; i++) {
       const x = -45 + rnd() * 145;
       const z = -50 + rnd() * 122;
       if (!clear(x, z, 1.2)) continue;
@@ -373,7 +390,7 @@ export class World {
       if (!inside && noise(x * 0.12, z * 0.12) < 0.45) continue;
       add(rnd() < 0.22 ? 'acacia' : 'miombo', x, z, 0.55 + rnd() * 0.65);
     }
-    for (let i = 0; i < 5200; i++) {
+    for (let i = 0, n = Math.round(5200 * this.vegScale); i < n; i++) {
       const x = -12 + rnd() * 80;
       const z = -12 + rnd() * 66;
       if (clear(x, z, 0.4)) add('tuft', x, z, 0.7 + rnd() * 0.7);
@@ -383,6 +400,7 @@ export class World {
       const d = rnd() * HILL.r;
       add('rock', HILL.x + Math.cos(a) * d, HILL.z + Math.sin(a) * d, 0.6 + rnd() * 1.8);
     }
+    this.vegTiles = new Map();
     this.vegetation = Object.entries(spots).map(([kind, list], i) => {
       const material = kind === 'tuft' ? MATERIAL.clone() : MATERIAL;
       const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i), material, list.length);
@@ -390,7 +408,16 @@ export class World {
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
-      return { kind, list, mesh };
+      const entry = { kind, list, mesh };
+      // Index every plant by the tile it stands on, so hiding the plants under
+      // one new building touches a handful of instances instead of all of them.
+      list.forEach((t, index) => {
+        const key = Math.floor(t.z) * MAP_W + Math.floor(t.x);
+        const bucket = this.vegTiles.get(key);
+        if (bucket) bucket.push({ entry, index });
+        else this.vegTiles.set(key, [{ entry, index }]);
+      });
+      return entry;
     });
   }
 
@@ -421,6 +448,7 @@ export class World {
     for (const { kind, list, mesh } of this.vegetation) {
       list.forEach((t, i) => {
         const cut = (kind === 'miombo' && t.keep > cover) || coveredAt(t.x, t.z);
+        t.cut = cut;
         const s = cut ? 0 : t.s;
         q.setFromAxisAngle(up, t.r);
         pos.set(t.x, t.y, t.z);
@@ -429,6 +457,30 @@ export class World {
         mesh.setMatrixAt(i, m);
       });
       mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  // Hides the plants under one new building. Re-placing all 5,000 instances
+  // (and re-uploading every instance buffer) on each placement was a visible
+  // hitch on phones; this touches only the plants in that footprint.
+  coverFootprint(b) {
+    if (!this.vegTiles) return;
+    const d = BUILDINGS[b.type];
+    if (!d) return;
+    const zero = this.zeroMatrix ?? (this.zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0));
+    for (let z = Math.floor(b.z - 0.7); z <= Math.floor(b.z + d.h + 0.7); z++) {
+      for (let x = Math.floor(b.x - 0.7); x <= Math.floor(b.x + d.w + 0.7); x++) {
+        if (x < 0 || x >= MAP_W || z < 0 || z >= MAP_H) continue;
+        const bucket = this.vegTiles.get(z * MAP_W + x);
+        if (!bucket) continue;
+        for (const { entry, index } of bucket) {
+          const t = entry.list[index];
+          if (t.cut) continue;
+          t.cut = true;
+          entry.mesh.setMatrixAt(index, zero);
+          entry.mesh.instanceMatrix.needsUpdate = true;
+        }
+      }
     }
   }
 
@@ -458,7 +510,7 @@ export class World {
   }
 
   makeRain() {
-    const n = 2600;
+    const n = this.rainDrops;
     const pos = new Float32Array(n * 6);
     for (let i = 0; i < n; i++) {
       const x = -8 + Math.random() * 72;
@@ -484,11 +536,13 @@ export class World {
     g.fillStyle = grad;
     g.fillRect(0, 0, 64, 64);
     const map = new THREE.CanvasTexture(c);
-    for (let i = 0; i < 60; i++) {
+    // Each sprite is its own draw call and a transparent quad, so the number is
+    // a quality setting rather than a constant sixty.
+    for (let i = 0; i < this.smokeCap; i++) {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, color: '#cfcac4', transparent: true, depthWrite: false }));
       s.visible = false;
       this.scene.add(s);
-      this.smoke.push({ sprite: s, t: i / 60 });
+      this.smoke.push({ sprite: s, t: i / Math.max(1, this.smokeCap) });
     }
     this.chimneys = [];
   }
@@ -540,6 +594,8 @@ export class World {
       tuft.material.color.set(rainy ? '#8fae45' : '#c9ab5c');
     }
     const seen = new Set();
+    const added = [];
+    let removed = 0;
     this.chimneys = [];
     for (const b of state.buildings) {
       seen.add(b.id);
@@ -550,6 +606,7 @@ export class World {
       if (!this.batch.has(b.id, key, b)) {
         const group = createModel(b);
         this.batch.set(b.id, key, b, group, b.x + def.w / 2, b.z + def.h / 2);
+        if (b.progress >= 1) added.push(b);
       }
       if (b.type === 'field') this.syncCrop(b);
       if (b.progress >= 1) {
@@ -559,7 +616,7 @@ export class World {
         if (b.type === 'factory') at(2.4, 3.5, -1.9);
       }
     }
-    let removed = false;
+    let changed = false;
     for (const id of [...this.batch.ids()]) {
       if (seen.has(id)) continue;
       this.batch.remove(id);
@@ -570,13 +627,21 @@ export class World {
         crop.dispose();
         this.crops.delete(id);
       }
-      removed = true;
+      changed = true;
+      removed += 1;
     }
-    if (removed || this.batch.dirty.size) this.batch.flush();
-    const layout = `${state.buildings.map((b) => b.id).join()}|${Math.round(state.forest / 4)}`;
+    if (changed || this.batch.dirty.size) this.batch.flush();
+    const forest = Math.round(state.forest / 4);
+    const layout = `${state.buildings.map((b) => b.id).join()}|${forest}`;
     if (layout !== this.layoutKey) {
       this.layoutKey = layout;
-      this.placeVegetation(state);
+      // A woodland that regrows, or plants freed by a demolition, needs the
+      // whole pass; a single new building only covers its own footprint.
+      const full = this.needFullVegetation || removed || forest !== this.forestKey;
+      this.forestKey = forest;
+      this.needFullVegetation = false;
+      if (full) this.placeVegetation(state);
+      else for (const b of added) this.coverFootprint(b);
     }
   }
 
@@ -594,7 +659,7 @@ export class World {
       mesh = null;
     }
     if (!stage) return;
-    mesh = cropMesh(b.crop, def, MATERIAL);
+    mesh = cropMesh(b.crop, def, SOLID);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const axis = new THREE.Vector3(0, 1, 0);
@@ -622,6 +687,7 @@ export class World {
     }
     this.crops.clear();
     this.layoutKey = '';
+    this.needFullVegetation = true;
     this.wet = null;
   }
 
@@ -681,8 +747,8 @@ export class World {
 
     this.smoke.forEach((p, i) => {
       const src = this.chimneys[i % Math.max(1, this.chimneys.length)];
-      p.sprite.visible = Boolean(src);
-      if (!src) return;
+      p.sprite.visible = i < this.smokeCap && Boolean(src);
+      if (!p.sprite.visible) return;
       p.t = (p.t + dt * 0.22) % 1;
       const low = src[1] < 1;
       const rise = low ? 1.1 : 2.4;
@@ -699,6 +765,17 @@ export class World {
     this.camera.position.z += cz - t.z;
     t.set(cx, 0, cz);
     this.controls.update();
+    // Shadow maps are re-rendered on a schedule: at 60 Hz that is every frame,
+    // on a phone a handful of times a second, which nobody notices and the GPU
+    // certainly does.
+    if (this.shadowHz > 0) {
+      this.shadowClock += dt;
+      const period = 1 / this.shadowHz;
+      if (this.shadowClock >= period) {
+        this.shadowClock = 0;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
   }
 }
