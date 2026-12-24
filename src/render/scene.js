@@ -9,6 +9,7 @@ import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
 import { BuildingBatch } from './batch.js';
 import { createModel, cropMesh } from './models.js';
 import { QUALITY } from './perf.js';
+import { cameraTouches } from '../ui/touch.js';
 
 const smooth = (a, b, v) => {
   const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
@@ -146,6 +147,9 @@ export class World {
       enableDamping: true, minDistance: 8, maxDistance: 85, minPolarAngle: 0.25, maxPolarAngle: 1.17,
       screenSpacePanning: false, zoomToCursor: true,
     });
+    // On a phone, one finger pans the village and two fingers pinch-zoom or
+    // twist-rotate. Desktop keeps its usual left-orbit / right-pan mapping.
+    this.controls.touches = cameraTouches(THREE);
     this.resetCamera();
 
     this.hemi = new THREE.HemisphereLight('#e8f2ff', '#b98a62', 1.9);
@@ -189,6 +193,12 @@ export class World {
     this.makeGhost();
     this.makeSmoke();
     this.resize();
+  }
+
+  // While placing or erasing, the drag belongs to the map editor, not the
+  // camera — otherwise road-painting twists the view under your finger.
+  setPaintMode(active) {
+    this.controls.enabled = !active;
   }
 
   resetCamera() {

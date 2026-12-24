@@ -16,8 +16,15 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 
 ## Play
 
-- **Five starts:** *Trading Centre* (year 4, 1,420 people), *New Village* (year 1, 240 people),
-  *Drought Years*, *River Floodplain*, and *The Great Boma Campaign* (a guided three-act quest).
+- **Simple by default:** five headline numbers, a plain-language **Next:** hint, at most two
+  alerts and a nine-button bottom tray. Tap **More** or switch to **Full** in Settings (⚙)
+  whenever you want the research tree, materials chain, occupations and worker assignment.
+  The `?` button opens a one-screen beginner's guide.
+- **Pace:** *Relaxed* (default) softens droughts, floods, pests and grain use, with extra maize
+  to start; *Classic* keeps the original challenge. Choose on the start screen.
+- **Starts:** a recommended *Start a Village* (plus *Trading Centre*), with *Drought Years*,
+  *River Floodplain* and *The Great Boma Campaign* tucked under "More scenarios". One-tap
+  **Continue** resumes your latest save.
 - **Calendar:** one month is 20 seconds at normal speed. Plant Nov–Dec, survive the
   January–March lean season, harvest in April, sell tobacco April–September. The seasonal bar
   and "months of grain left" indicator show your runway.
@@ -25,10 +32,15 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
   scenery and crowd size to keep weak devices smooth; tap the FPS badge to pin a quality level.
 - **Tiers:** finish the milestones at the top of the screen to go Village → Trading Centre → Boma,
   then keep playing in sandbox mode with a final score and achievements.
-- **Controls:** drag to pan, right-drag to orbit, scroll to zoom, `Q`/`E` rotate,
+- **Controls (desktop):** drag to pan, right-drag to orbit, scroll to zoom, `Q`/`E` rotate,
   `Space` pause, `1`–`3` speed, `Esc` cancel, `Home` reset view, `Shift`-click to keep placing.
   Hotkeys: `T` research tree, `M` materials chain, `C` civic campaigns, `G` goals, `X` road removal.
   Drag to paint feeder roads or erase them; `Ctrl+Z` undoes.
+- **Controls (touch):** one finger pans, two fingers pinch-zoom or twist-rotate, two-finger tap
+  cancels. Tap once to preview a building's footprint, drag to slide it, tap again (or **Build
+  here**) to confirm. The placement bar offers **Keep placing** and **Cancel**; roads and bridges
+  can be painted with a one-finger drag. Map/Soil/Forest/**Cover** overlay buttons stay visible,
+  and the minimap, Goals, Council and erase-road controls have thumb-sized hit targets.
 - **Village building depth (Age-of-Empires inspired):**
   - *Spatial service coverage:* wells, boreholes, latrines, clinics, schools, police and stalls
     serve only nearby compounds. Toggle the **Cover** minimap overlay or select a service

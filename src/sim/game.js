@@ -987,7 +987,7 @@ function farm(state, ratio) {
 }
 
 function feed(state) {
-  const perHead = isLean(state.month) ? 3 : 2; // net draw on community stores
+  const perHead = isLean(state.month) ? (state.relaxed ? 2.5 : 3) : (state.relaxed ? 1.8 : 2); // net draw on community stores
   let need = state.pop * perHead * Math.max(0.75, 1 - (state.herd?.cattle || 0) / 200); // milk offsets grain
   if (!countDone(state, 'chigayo')) need *= 1.08; // pounding in the mtondo wastes grain
   const eaten = Math.min(need, state.stock.maize);
@@ -1124,6 +1124,7 @@ function materials(state, ratio) {
 
 function events(state) {
   const m = state.month;
+  const hazard = state.relaxed ? 0.5 : 1;
   const insure = (amount, reason) => {
     if (!state.policies?.insurance) return;
     state.money += amount;
@@ -1146,31 +1147,31 @@ function events(state) {
   if (m === 0) {
     log(state, 'The lean season has begun — watch the grain stores', 'warn', 'food');
     const forecastDry = state.outlook === 'Dry spell likely';
-    if (forecastDry || rand(state) < 0.06) {
+    if (forecastDry || rand(state) < 0.06 * hazard) {
       state.drought = true;
       log(state, 'Dry spell: rains have stalled, yields will suffer', 'bad', 'fire');
       insure(400000, 'drought');
     }
   }
-  if ((m === 11 || m === 0 || m === 1) && !state.armyworm && rand(state) < 0.12) {
+  if ((m === 11 || m === 0 || m === 1) && !state.armyworm && rand(state) < 0.12 * hazard) {
     state.armyworm = true;
     log(state, 'Crop disease alert: Fall armyworm in the maize', 'bad', 'bug');
     insure(200000, 'armyworm damage');
   }
-  if ((m === 0 || m === 1) && rand(state) < (state.outlook === 'Heavy rains & flooding likely' ? 0.6 : (state.floodRisk ?? 0.15) * 0.4)) {
+  if ((m === 0 || m === 1) && rand(state) < (state.outlook === 'Heavy rains & flooding likely' ? 0.6 : (state.floodRisk ?? 0.15) * 0.4) * hazard) {
     const lost = Math.round(state.stock.maize * 0.08);
     state.stock.maize -= lost;
     log(state, lost > 0
       ? `River flooding: roads are cut and ${fmt(lost)} kg of grain was spoiled`
       : 'River flooding: roads are cut and the crossing is impassable', 'bad', 'rain');
   }
-  if (isRainy(m) && state.health < 60 && !civicActive(state, 'cleanup') && rand(state) < 0.25) {
-    const lost = Math.ceil(state.pop * 0.01);
+  if (isRainy(m) && state.health < 60 && !civicActive(state, 'cleanup') && rand(state) < 0.25 * hazard) {
+    const lost = Math.ceil(state.pop * 0.01 * hazard);
     state.pop -= lost;
     log(state, `Malaria and cholera outbreak (${lost} lost). Improve water, latrines and care`, 'bad', 'health');
   }
   const pumps = done(state).filter((b) => (b.type === 'borehole' || b.type === 'solarpump') && !b.broken);
-  if (pumps.length && rand(state) < 0.05) {
+  if (pumps.length && rand(state) < 0.05 * hazard) {
     const b = pumps[Math.floor(rand(state) * pumps.length)];
     b.broken = true;
     log(state, `Borehole #${pumps.indexOf(b) + 1} has broken down — click it to repair`, 'warn', 'water');
@@ -1369,7 +1370,7 @@ function baseState(seed) {
     monumentAge: 0, wonderVictory: false, campaign: null,
     tech: [], research: null,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
-    difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
+    difficulty: 'normal', relaxed: false, droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
   };
 }
@@ -1431,8 +1432,10 @@ const TRADING_CENTRE = [
   ['school', 39, 30], ['woodlot', 45, 34], ['kraal', 15, 2],
 ];
 
-export function createGame(scenario = 'centre', seed = 265) {
+export function createGame(scenario = 'centre', seed = 265, opts = {}) {
   const state = baseState(seed);
+  const relaxed = Boolean(opts?.relaxed);
+  state.relaxed = relaxed;
   const villageStart = scenario === 'village' || scenario === 'drought'
     || scenario === 'floodplain' || scenario === 'campaign';
   const layout = villageStart ? VILLAGE : TRADING_CENTRE;
@@ -1478,6 +1481,13 @@ export function createGame(scenario = 'centre', seed = 265) {
     log(state, 'Maize Mill fuel low', 'warn', 'fire');
     log(state, 'Rainy season has arrived', 'info', 'rain');
   }
+  // Relaxed is a gentler way to pass the time, not a different economy: fewer
+  // hazards and a fuller granary give new players room to learn at their pace.
+  if (relaxed) {
+    state.droughtRisk *= 0.45;
+    state.floodRisk *= 0.45;
+    state.stock.maize += 3000;
+  }
   return state;
 }
 
@@ -1487,7 +1497,7 @@ export function createGame(scenario = 'centre', seed = 265) {
 const SCALARS = ['pop', 'popDelta', 'money', 'debt', 'bricks', 'fertiliser', 'vouchers', 'fuel',
   'soil', 'forest', 'hunger', 'ganyu', 'drive', 'transport', 'plough', 'energy', 'tier', 'year',
   'month', 'harvested', 'lastIncome', 'lastUpkeep', 'nextId', 'seed'];
-const FLAGS = ['won', 'drought', 'armyworm', 'irrigation', 'microfinance', 'paved', 'millDry'];
+const FLAGS = ['won', 'drought', 'armyworm', 'irrigation', 'microfinance', 'paved', 'millDry', 'relaxed'];
 const STEPS = { transport: TRANSPORT, plough: PLOUGH, energy: ENERGY };
 
 export function loadGame(data) {

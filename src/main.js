@@ -6,6 +6,7 @@ import { Agents } from './render/agents.js';
 import { Sound } from './render/audio.js';
 import { PerfGovernor, QUALITY, detectTier } from './render/perf.js';
 import { HUD } from './ui/hud.js';
+import { isRoadType, needsPaintLock, placementTap, isTwoFingerCancel } from './ui/touch.js';
 import { drawMinimap } from './ui/minimap.js';
 
 const SAVE_KEY = 'mmudzi-save';
@@ -14,12 +15,18 @@ const slotKey = (n) => (n === 1 ? SAVE_KEY : `${SAVE_KEY}-${n}`);
 // v2: the first release stored the automatically chosen tier under the old
 // key, which would now be mistaken for a pinned choice and freeze quality.
 const QUALITY_KEY = 'mmudzi-quality-v2';
+const MODE_KEY = 'mmudzi-simple';
+const PACE_KEY = 'mmudzi-pace';
 const MONTH_SECONDS = 20;
 
 let state = sim.createGame('centre');
 const ui = {
   speed: 1, mapMode: 'map', selection: null, placing: null, removing: null, hover: null,
   tip: '', monthProgress: 0, slot: 1, undo: [],
+  simple: storage(() => localStorage.getItem(MODE_KEY) !== '0', true),
+  pace: storage(() => localStorage.getItem(PACE_KEY) === 'classic' ? 'classic' : 'relaxed', 'relaxed'),
+  touch: Boolean(window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : navigator.maxTouchPoints > 0),
+  keepPlacing: false, placeConfirm: false, previewTile: null,
 };
 let started = false;
 let toast = { text: '', until: 0 };
@@ -64,13 +71,14 @@ try {
 const agents = new Agents(world);
 const sound = new Sound();
 const hud = new HUD(document.getElementById('hud'), { action, unlock: () => sound.unlock() });
+hud.setSimple(ui.simple);
 const readSlot = (n) => storage(() => JSON.parse(localStorage.getItem(slotKey(n))), null);
 const hasSave = () => Array.from({ length: SLOT_COUNT }, (_, i) => i + 1)
   .some((n) => storage(() => Boolean(localStorage.getItem(slotKey(n))), false));
 function slotSummary(n) {
   const data = readSlot(n);
   if (!data || typeof data.year !== 'number') return 'Empty';
-  return `Year ${data.year}, ${sim.fmt(data.pop ?? 0)} people, Tier ${data.tier ?? 1}${data.difficulty && data.difficulty !== 'normal' ? ` · ${data.difficulty}` : ''}`;
+  return `Year ${data.year}, ${sim.fmt(data.pop ?? 0)} people, Tier ${data.tier ?? 1}${data.relaxed ? ' · Relaxed' : ''}${data.difficulty && data.difficulty !== 'normal' ? ` · ${data.difficulty}` : ''}`;
 }
 
 function save(quiet, slot = ui.slot) {
@@ -130,7 +138,11 @@ function begin(next, slot = ui.slot) {
   state = next;
   ui.slot = slot;
   started = true;
-  Object.assign(ui, { speed: 1, selection: null, placing: null, removing: null, monthProgress: 0, undo: [] });
+  Object.assign(ui, {
+    speed: 1, selection: null, placing: null, removing: null, monthProgress: 0, undo: [],
+    keepPlacing: false, placeConfirm: false, previewTile: null,
+  });
+  syncPaintMode();
   hud.open = null;
   hud.modal(null);
   sim.refresh(state);
@@ -143,6 +155,21 @@ function begin(next, slot = ui.slot) {
 function refreshWorld() {
   world.sync(state);
   agents.sync(state);
+}
+
+// Lock the camera while a placement/erase tool is active so a drag edits the
+// map instead of orbiting it (especially important on touch screens).
+function syncPaintMode() {
+  world.setPaintMode(needsPaintLock(ui));
+}
+
+function stopEditing() {
+  ui.placing = null;
+  ui.removing = null;
+  ui.placeConfirm = false;
+  ui.previewTile = null;
+  ui.keepPlacing = false;
+  syncPaintMode();
 }
 
 const UNDOABLE = new Set(['demolish', 'upgrade', 'crop', 'fallow', 'fertToggle', 'staff', 'autoStaff']);
@@ -163,7 +190,7 @@ function action(name, arg) {
   if (UNDOABLE.has(name)) snapshot();
   const [a, b] = String(arg ?? '').split(':');
   switch (name) {
-    case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1)); break;
+    case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1, { relaxed: ui.pace === 'relaxed' })); break;
     case 'load':
     case 'loadSlot': {
       const slot = Number(arg) || 1;
@@ -178,7 +205,7 @@ function action(name, arg) {
     }
     case 'save':
     case 'saveSlot': save(false, Number(arg) || ui.slot); hud.modal(null); break;
-    case 'menu': hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1))); break;
+    case 'menu': hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), { simple: ui.simple, pace: ui.pace }); break;
     case 'export': {
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -192,6 +219,27 @@ function action(name, arg) {
     }
     case 'import': hud.$('#import').click(); break;
     case 'dismissVictory': state.victoryShown = true; hud.modal(null); break;
+    case 'help': hud.showHelp(); break;
+    case 'closeHelp': hud.modal(null); break;
+    case 'helpMode':
+      ui.simple = arg !== 'full';
+      hud.setSimple(ui.simple);
+      storage(() => localStorage.setItem(MODE_KEY, ui.simple ? '1' : '0'), null);
+      hud.showHelp();
+      break;
+    case 'mode':
+      ui.simple = arg !== 'full';
+      hud.setSimple(ui.simple);
+      storage(() => localStorage.setItem(MODE_KEY, ui.simple ? '1' : '0'), null);
+      if (!hud.$('#modal').hidden) hud.showMenu(hasSave(), started,
+        Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), { simple: ui.simple, pace: ui.pace });
+      break;
+    case 'pace':
+      ui.pace = arg === 'classic' ? 'classic' : 'relaxed';
+      storage(() => localStorage.setItem(PACE_KEY, ui.pace), null);
+      hud.showMenu(hasSave(), started,
+        Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), { simple: ui.simple, pace: ui.pace });
+      break;
     case 'log': hud.showLog(state); break;
     case 'ledger': hud.showLedger(state); break;
     case 'goals': hud.showGoals(state); break;
@@ -203,7 +251,19 @@ function action(name, arg) {
     case 'rotate': world.rotate(Number(arg) * Math.PI / 12); break;
     case 'zoom': world.zoom(Number(arg)); break;
     case 'resetCam': world.resetCamera(); break;
-    case 'removeMode': ui.removing = ui.removing ? null : 'road'; ui.placing = null; hud.open = null; break;
+    case 'removeMode':
+      if (ui.removing) stopEditing();
+      else {
+        ui.removing = 'road';
+        ui.placing = null;
+        ui.placeConfirm = false;
+        ui.previewTile = null;
+        hud.open = null;
+      }
+      syncPaintMode();
+      break;
+    case 'cancelMode': stopEditing(); break;
+    case 'keepPlacing': ui.keepPlacing = !ui.keepPlacing; break;
     case 'undo':
       if (ui.undo.length) { state = ui.undo.pop(); refreshWorld(); draw(); notify('Undone'); }
       else notify('Nothing to undo');
@@ -211,14 +271,33 @@ function action(name, arg) {
     case 'open':
       hud.open = hud.open === arg || !arg ? null : arg;
       ui.placing = null;
+      ui.removing = null;
+      ui.placeConfirm = false;
+      ui.previewTile = null;
+      syncPaintMode();
       break;
     case 'closePanel': hud.open = null; break;
     case 'closeInspect': ui.selection = null; break;
     case 'place':
       ui.placing = arg;
       ui.selection = null;
+      ui.placeConfirm = false;
+      ui.previewTile = null;
       hud.open = null;
+      syncPaintMode();
       break;
+    case 'confirmPlace': {
+      const t = ui.previewTile || ghostTile();
+      if (!t || !ui.placing) break;
+      snapshot();
+      const result = attempt(sim.place(state, ui.placing, t.x, t.z));
+      if (result.ok) {
+        ui.placeConfirm = false;
+        ui.previewTile = null;
+        if (!ui.keepPlacing) stopEditing();
+      }
+      break;
+    }
     case 'goto': {
       const target = state.buildings.find((x) => x.id === Number(arg));
       if (target) {
@@ -281,6 +360,7 @@ function ghostTile() {
 }
 
 const canvas = world.renderer.domElement;
+const activePointers = new Set();
 let down = null;
 const dragPaint = (e) => {
   const isRoad = ROAD_DEFS[ui.placing];
@@ -298,44 +378,88 @@ const dragPaint = (e) => {
 };
 canvas.addEventListener('pointerdown', (e) => {
   sound.unlock();
-  down = { x: e.clientX, y: e.clientY, button: e.button, painted: new Set(), snapped: false, dragged: false };
+  activePointers.add(e.pointerId);
+  if (activePointers.size > 1) {
+    if (down) down.multi = true;
+    return;
+  }
+  down = {
+    x: e.clientX, y: e.clientY, button: e.button, t: performance.now(),
+    multi: false, moved: false, painted: new Set(), snapped: false, dragged: false,
+  };
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (activePointers.size > 1) {
+    if (down) down.moved = true;
+    return;
+  }
   ui.hover = { x: e.clientX, y: e.clientY };
-  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) dragPaint(e);
+  if (!down) return;
+  const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  if (dist > 6) down.moved = true;
+  // Touch placement of a building lets you slide the ghost with your finger.
+  if (ui.touch && ui.placing && !isRoadType(ui.placing) && dist > 6) {
+    ui.placeConfirm = false;
+    ui.previewTile = null;
+    draw(false);
+    return;
+  }
+  if (dist > 6) dragPaint(e);
 });
 // A release without a matching press on the canvas (or after a pan) must not
 // count as a click, so the pending press is always cleared.
-canvas.addEventListener('pointercancel', () => { down = null; });
-canvas.addEventListener('pointerup', (e) => {
-  if (!down) return;
-  ui.hover = { x: e.clientX, y: e.clientY };
-  if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) dragPaint(e);
+canvas.addEventListener('pointercancel', (e) => {
+  activePointers.delete(e.pointerId);
+  down = null;
 });
 canvas.addEventListener('pointerup', (e) => {
+  activePointers.delete(e.pointerId);
   if (!down) return;
-  if (down.button === 2) { ui.placing = null; ui.removing = null; down = null; draw(); return; }
-  if (down.dragged) {
-    if (!e.shiftKey) { ui.placing = null; ui.removing = null; }
+  const durationMs = performance.now() - down.t;
+  if (isTwoFingerCancel({ ...down, durationMs })) {
+    stopEditing();
+    hud.open = null;
+    ui.selection = null;
     down = null;
     draw();
     return;
   }
-  if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) { down = null; return; }
+  if (down.multi || activePointers.size > 0) { down = null; return; }
   ui.hover = { x: e.clientX, y: e.clientY };
+  if (down.button === 2) { stopEditing(); down = null; draw(); return; }
+  const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  if (down.dragged && dist > 6) dragPaint(e);
+  if (down.dragged) {
+    if (!e.shiftKey && !ui.keepPlacing) stopEditing();
+    down = null;
+    draw();
+    return;
+  }
+  if (dist > 6) { down = null; return; }
   if (ui.removing) {
     const p = world.groundPoint(e.clientX, e.clientY);
     if (p) {
       snapshot();
       const result = attempt(sim.removeRoad(state, Math.floor(p.x), Math.floor(p.z)));
-      if (result.ok && !e.shiftKey) ui.removing = null;
+      if (result.ok && !e.shiftKey && !ui.keepPlacing) stopEditing();
     }
   } else if (ui.placing) {
     const t = ghostTile();
-    if (!t) return;
+    if (!t) { down = null; return; }
+    const mode = placementTap(ui, t, { touch: ui.touch, road: isRoadType(ui.placing) });
+    if (mode === 'preview') {
+      ui.previewTile = t;
+      ui.placeConfirm = true;
+      notify('Tap again to build here · drag to move · Cancel to stop');
+      down = null;
+      draw();
+      return;
+    }
     snapshot();
     const result = attempt(sim.place(state, ui.placing, t.x, t.z));
-    if (result.ok && !e.shiftKey) ui.placing = null;
+    ui.placeConfirm = false;
+    ui.previewTile = null;
+    if (result.ok && !e.shiftKey && !ui.keepPlacing) stopEditing();
   } else {
     hud.open = null;
     const villager = agents.pick(world.ray(e.clientX, e.clientY));
@@ -388,8 +512,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'x' || e.key === 'X') action('removeMode');
   else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); action('undo'); }
   else if (e.key === 'Escape') {
-    if (ui.placing) ui.placing = null;
-    else if (ui.removing) ui.removing = null;
+    if (ui.placing || ui.removing) stopEditing();
     else if (hud.open) hud.open = null;
     else if (ui.selection) ui.selection = null;
     else if (started) hud.modal(null);
@@ -406,16 +529,22 @@ window.addEventListener('resize', () => {
 function draw(withHud = true) {
   if (ui.placing && !sim.buildingDef(ui.placing) && !ROAD_DEFS[ui.placing]) ui.placing = null; // stale or unknown type
   let tip = '';
-  const tile = ghostTile();
+  const tile = ui.placeConfirm && ui.previewTile ? ui.previewTile : ghostTile();
   if (ui.placing) {
     const d = sim.buildingDef(ui.placing) || ROAD_DEFS[ui.placing];
     const place = tile ? sim.placementCheck(state, ui.placing, tile.x, tile.z) : { ok: false };
     const funds = sim.placementCost(state, ui.placing);
     world.showGhost(ui.placing, tile?.x ?? null, tile?.z ?? null, place.ok && funds.ok);
-    tip = `Placing <b>${d.name}</b> — ${!funds.ok ? funds.reason : tile && !place.ok ? place.reason : ROAD_DEFS[ui.placing] ? 'click or drag to lay road' : 'click to build'} · Shift keeps placing · Esc cancels`;
+    const how = ui.touch
+      ? ui.placeConfirm && !isRoadType(ui.placing) ? 'tap again to build here · drag to move'
+        : isRoadType(ui.placing) ? 'tap or drag to lay road' : 'tap to choose a spot'
+      : ROAD_DEFS[ui.placing] ? 'click or drag to lay road' : 'click to build';
+    tip = `Placing <b>${d.name}</b> — ${!funds.ok ? funds.reason : tile && !place.ok ? place.reason : how} · ${ui.keepPlacing ? 'Keep placing is on' : ui.touch ? 'Cancel to stop' : 'Shift keeps placing · Esc cancels'}`;
   } else if (ui.removing) {
     world.showGhost(null);
-    tip = 'Removing roads/bridges — click a tile for a 50% refund · Shift keeps removing · Esc cancels';
+    tip = ui.touch
+      ? 'Removing roads/bridges — drag over tiles for a 50% refund · Cancel to stop'
+      : 'Removing roads/bridges — click a tile for a 50% refund · Shift keeps removing · Esc cancels';
   } else {
     world.showGhost(null);
   }
@@ -495,7 +624,7 @@ const opening = state.buildings.find((b) => b.type === 'chigayo')
   ?? state.buildings.find((b) => b.progress >= 1)
   ?? state.buildings[0];
 ui.selection = opening ? { id: opening.id } : null;
-hud.showMenu(hasSave(), false, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)));
+hud.showMenu(hasSave(), false, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), { simple: ui.simple, pace: ui.pace });
 draw();
 requestAnimationFrame(frame);
 
