@@ -1,6 +1,6 @@
 // Villagers with daily routines, livestock and road traffic.
 import * as THREE from 'three';
-import { BUILDINGS, SURNAMES } from '../sim/data.js';
+import { BUILDINGS, MATERIAL_BUILDINGS, SURNAMES } from '../sim/data.js';
 import { MAP_H, MAP_W, ROADS, T, terrainAt } from '../sim/map.js';
 import { Kit, reseed, rnd } from './kit.js';
 
@@ -167,7 +167,7 @@ export class Agents {
 
   // A spot just outside a building's front, or inside it for open areas.
   spot(b) {
-    const d = BUILDINGS[b.type];
+    const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
     const open = ['field', 'stalls', 'woodlot', 'kraal', 'market'].includes(b.type);
     if (open) return [b.x + 0.6 + rnd() * (d.w - 1.2), b.z + 0.6 + rnd() * (d.h - 1.2)];
     return [b.x + 0.3 + rnd() * (d.w - 0.6), b.z + d.h + 0.1 + rnd() * 0.6];
@@ -193,7 +193,7 @@ export class Agents {
     this.blocked = new Set();
     for (const b of state.buildings) {
       if (['field', 'stalls', 'woodlot', 'market'].includes(b.type)) continue;
-      const d = BUILDINGS[b.type];
+      const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
       for (let z = b.z; z < b.z + d.h; z++) for (let x = b.x; x < b.x + d.w; x++) this.blocked.add(z * MAP_W + x);
     }
 

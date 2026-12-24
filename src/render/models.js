@@ -1,7 +1,7 @@
 // Procedural models for every building. Origin is the footprint centre; fronts face +z.
 import * as THREE from 'three';
 import { Kit, rnd, reseed } from './kit.js';
-import { BUILDINGS } from '../sim/data.js';
+import { BUILDINGS, MATERIAL_BUILDINGS } from '../sim/data.js';
 
 const BRICK = '#a4513a';
 const BRICK_DARK = '#8a3f2e';
@@ -350,6 +350,23 @@ const builders = {
     k.box(1.35, 0, -0.7, 0.7, 0.3, 0.6, '#9a5232');
     for (let i = 0; i < 5; i++) k.rod([1.05, 0.08 + i * 0.05, -0.05 - i * 0.02], [1.8, 0.08 + i * 0.05, 0.1], 0.045, WOOD);
   },
+  cementworks(k) {
+    fence(k, 3.8, 2.8, { color: '#777', h: 0.35 });
+    k.box(-0.6, 0, -0.2, 1.6, 1.5, 1.5, '#9a968e');
+    k.cyl(-0.6, 1.5, -0.2, 0.4, 0.35, 1.6, '#85817a', 10);
+    k.cyl(-0.6, 3.1, -0.2, 0.45, 0.45, 0.12, '#6e6a64', 10);
+    k.box(1.15, 0, -0.3, 1.0, 0.8, 1.1, '#b2603f');
+    for (let i = 0; i < 5; i++) k.box(1.0 + i * 0.12, 0.9, 0.85, 0.3, 0.24, 0.3, '#d0cdc4');
+  },
+  workshop(k) {
+    fence(k, 3.8, 2.8, { color: '#777', h: 0.35 });
+    k.box(0, 0, -0.3, 3.4, 1.3, 2.0, '#8a8f92');
+    k.box(0, 1.3, -0.3, 3.6, 0.14, 2.2, IRON);
+    for (let i = 0; i < 6; i++) {
+      k.box(-1.3 + i * 0.52, 1.44, -0.3, 0.44, 0.06, 2.0, '#aeb5b8', 0.18);
+    }
+    k.box(1.5, 0, 0.95, 0.5, 0.6, 0.3, '#5c6164');
+  },
   solargrid(k) {
     fence(k, 3.8, 2.8, { color: '#777', h: 0.35 });
     for (const z of [-0.75, 0.25]) {
@@ -498,8 +515,10 @@ export function cropMesh(crop, def, material) {
   return mesh;
 }
 
+export const ALL_MODELS = { ...BUILDINGS, ...MATERIAL_BUILDINGS };
+
 export function createModel(b) {
-  const def = BUILDINGS[b.type];
+  const def = ALL_MODELS[b.type];
   reseed(b.id * 13 + 1);
   const group = new THREE.Group();
   const k = new Kit();

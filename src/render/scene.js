@@ -1,7 +1,7 @@
 // The 3D world: terrain, river, vegetation, buildings, weather and camera.
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
-import { BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isRainy } from '../sim/data.js';
+import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isRainy } from '../sim/data.js';
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
@@ -333,7 +333,7 @@ export class World {
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
     const covered = (x, z) => state.buildings.some((b) => {
-      const d = BUILDINGS[b.type];
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       return x > b.x - 0.7 && x < b.x + d.w + 0.7 && z > b.z - 0.7 && z < b.z + d.h + 0.7;
     });
     const cover = 0.25 + (state.forest / 100) * 0.85;
@@ -446,11 +446,11 @@ export class World {
     this.ghost.visible = Boolean(type) && x !== null;
     this.ghostCover = Boolean(type && x !== null && COVERAGE[type]);
     if (this.ghostCover) {
-      const d = BUILDINGS[type];
+      const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type];
       this.setCoverRing(type, x + d.w / 2, z + d.h / 2);
     } else this.coverRing.visible = false;
     if (!this.ghost.visible) return;
-    const d = BUILDINGS[type] || ROAD_DEFS[type];
+    const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type] || ROAD_DEFS[type];
     this.ghost.scale.set(d.w, 1, d.h);
     this.ghost.position.set(x + d.w / 2, 0.2, z + d.h / 2);
     this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
@@ -459,11 +459,11 @@ export class World {
   showSelection(b) {
     this.select.visible = Boolean(b);
     if (b && COVERAGE[b.type]) {
-      const d = BUILDINGS[b.type];
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       this.setCoverRing(b.type, b.x + d.w / 2, b.z + d.h / 2);
     } else if (!this.ghostCover) this.coverRing.visible = false;
     if (!b) return;
-    const d = BUILDINGS[b.type];
+    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
     this.select.scale.set(d.w, 1, d.h);
     this.select.position.set(b.x + d.w / 2, 0.12, b.z + d.h / 2);
   }
@@ -484,7 +484,7 @@ export class World {
     this.chimneys = [];
     for (const b of state.buildings) {
       seen.add(b.id);
-      const def = BUILDINGS[b.type];
+      const def = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       const key = `${b.type}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
       let entry = this.buildings.get(b.id);
       if (!entry || entry.key !== key) {

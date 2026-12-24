@@ -21,6 +21,7 @@ test('service coverage is local: a borehole on one side leaves remote homes unco
 test('manual worker assignment boosts output and auto restores sharing', () => {
   const s = sim.createGame('village');
   s.money = 1e8;
+  s.bricks = 100000;
   assert.ok(sim.build(s, 'chigayo', 27, 34).ok);
   assert.ok(sim.buyFuel(s, 240).ok);
   for (let i = 0; i < 3; i++) sim.advanceMonth(s);

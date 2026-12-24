@@ -2,8 +2,9 @@
 // State is a plain JSON object so it can be saved and loaded directly.
 
 import {
-  BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS,
-  ROAD_DEFS, SERVICE_GROUPS, SURNAMES, TECH, TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
+  BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS, MATERIAL_COST, MATERIALS,
+  MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SERVICE_GROUPS, SURNAMES, TECH, TIERS,
+  TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
@@ -75,7 +76,7 @@ export function canBuildRoad(state, type, x, z) {
   if (base === T.HILL) return { ok: false, reason: 'Too steep and rocky' };
   if (base === T.ROAD || base === T.BRIDGE) return { ok: false, reason: 'The main road is already here' };
   if (state.buildings.some((b) => {
-    const d = BUILDINGS[b.type];
+    const d = buildingDef(b.type);
     return x >= b.x && x < b.x + d.w && z >= b.z && z < b.z + d.h;
   })) return { ok: false, reason: 'Space already occupied' };
   const isLink = (i, j) => inMap(i, j) && (terrainAt(i, j) === T.ROAD || terrainAt(i, j) === T.BRIDGE
@@ -135,7 +136,7 @@ export const place = (state, type, x, z) => ROAD_DEFS[type]
 // ---------------------------------------------------------------- Buildings
 
 export function canPlace(state, type, x, z) {
-  const def = BUILDINGS[type];
+  const def = buildingDef(type);
   if (!def) return { ok: false, reason: 'Unknown building' };
   for (let j = z; j < z + def.h; j++) {
     for (let i = x; i < x + def.w; i++) {
@@ -147,7 +148,7 @@ export function canPlace(state, type, x, z) {
     }
   }
   const hit = state.buildings.some((b) => {
-    const d = BUILDINGS[b.type];
+    const d = buildingDef(b.type);
     return x < b.x + d.w && x + def.w > b.x && z < b.z + d.h && z + def.h > b.z;
   });
   if (hit) return { ok: false, reason: 'Space already occupied' };
@@ -156,15 +157,31 @@ export function canPlace(state, type, x, z) {
 }
 
 export const hasTech = (state, key) => Boolean(state.tech?.includes(key));
+export const buildingDef = (type) => BUILDINGS[type] || MATERIAL_BUILDINGS[type];
+
+export function materialNeed(state, type) {
+  const need = { ...(MATERIAL_COST[type] || {}) };
+  if (need.poles && hasTech(state, 'thatch_craft')) need.poles = Math.max(1, need.poles - 1);
+  delete need.bricks; // kiln bricks live in state.bricks
+  return need;
+}
 
 export function affordability(state, type) {
-  const def = BUILDINGS[type];
+  const def = buildingDef(type);
+  if (!def) return { ok: false, reason: 'Unknown building' };
   if (def.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${def.tier}` };
   let cost = def.cost, bricks = def.bricks || 0;
   if (type === 'hut' && hasTech(state, 'thatch_craft')) cost = Math.round(cost * 0.8);
   if (bricks && hasTech(state, 'brick_tech')) bricks = Math.round(bricks * 0.85);
   if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
   if (state.bricks < bricks) return { ok: false, reason: 'Not enough bricks (build a kiln)' };
+  const mats = materialNeed(state, type);
+  for (const [k, amount] of Object.entries(mats)) {
+    if (k === 'bricks') continue;
+    if ((state.materials?.[k] || 0) < amount) {
+      return { ok: false, reason: `Need ${amount} ${MATERIALS[k].name} (poles from woodlots, cement/iron from workshops)` };
+    }
+  }
   return { ok: true };
 }
 
@@ -183,9 +200,10 @@ export function build(state, type, x, z) {
   if (!money.ok) return money;
   const place = canPlace(state, type, x, z);
   if (!place.ok) return place;
-  const def = BUILDINGS[type];
+  const def = buildingDef(type);
   state.money -= type === 'hut' && hasTech(state, 'thatch_craft') ? Math.round(def.cost * 0.8) : def.cost;
   state.bricks -= (def.bricks && hasTech(state, 'brick_tech')) ? Math.round(def.bricks * 0.85) : def.bricks || 0;
+  for (const [k, amount] of Object.entries(materialNeed(state, type))) state.materials[k] -= amount;
   const b = addBuilding(state, type, x, z, { progress: 0 });
   log(state, `Construction started: ${def.name}`, 'info', 'build');
   refresh(state);
@@ -196,11 +214,14 @@ export function demolish(state, id) {
   const i = state.buildings.findIndex((b) => b.id === id);
   if (i < 0) return { ok: false, reason: 'Nothing there' };
   const [b] = state.buildings.splice(i, 1);
-  const def = BUILDINGS[b.type];
+  const def = buildingDef(b.type);
   const refund = b.progress < 1 ? Math.round(def.cost / 2) : Math.round(def.cost * 0.4);
   const bricksBack = b.progress < 1 ? 0 : Math.round((def.bricks || 0) * 0.5);
   state.money += refund;
   state.bricks += bricksBack;
+  if (b.progress < 1) {
+    for (const [k, n] of Object.entries(materialNeed(state, b.type))) state.materials[k] += n;
+  }
   log(state, `Demolished: ${def.name} (recovered MK ${fmt(refund)}${bricksBack ? `, ${fmt(bricksBack)} bricks` : ''})`, 'warn', 'build');
   refresh(state);
   return { ok: true, refund, bricks: bricksBack };
@@ -223,8 +244,13 @@ export function upgradeBuilding(state, id) {
   if (info.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${info.tier}` };
   if (state.money < info.cost) return { ok: false, reason: 'Not enough kwacha' };
   if (state.bricks < info.bricks) return { ok: false, reason: 'Not enough bricks (build a kiln)' };
+  const mats = materialNeed(state, info.to);
+  for (const [k, n] of Object.entries(mats)) {
+    if ((state.materials?.[k] || 0) < n) return { ok: false, reason: `Need ${n} ${MATERIALS[k].name}` };
+  }
   state.money -= info.cost;
   state.bricks -= info.bricks;
+  for (const [k, n] of Object.entries(mats)) state.materials[k] -= n;
   b.type = info.to;
   b.progress = 0;
   b.broken = false;
@@ -264,7 +290,7 @@ export function repair(state, id) {
   if (state.money < 80000) return { ok: false, reason: 'Repairs cost MK 80,000' };
   state.money -= 80000;
   b.broken = false;
-  log(state, `${BUILDINGS[b.type].name} repaired`, 'good', 'water');
+  log(state, `${buildingDef(b.type).name} repaired`, 'good', 'water');
   refresh(state);
   return { ok: true };
 }
@@ -390,7 +416,7 @@ export function labour(state) {
   let demand = 0;
   let manual = 0;
   for (const b of done(state)) {
-    const need = b.type === 'field' ? fieldNeed(state, b) : (BUILDINGS[b.type].workers || 0);
+    const need = b.type === 'field' ? fieldNeed(state, b) : (buildingDef(b.type).workers || 0);
     demand += need;
     if (b.manualStaff != null && need > 0) manual += Math.min(Math.ceil(need) + 4, Math.max(0, b.manualStaff));
   }
@@ -403,7 +429,7 @@ export function labour(state) {
 }
 
 export function staffOf(state, b) {
-  const d = BUILDINGS[b.type];
+  const d = buildingDef(b.type);
   if (!d.workers || b.progress < 1) return 0;
   const need = b.type === 'field' ? fieldNeed(state, b) : d.workers;
   if (b.manualStaff != null) return Math.min(Math.ceil(need) + 4, Math.max(0, b.manualStaff));
@@ -411,7 +437,7 @@ export function staffOf(state, b) {
 }
 
 export function staffEfficiency(state, b) {
-  const d = BUILDINGS[b.type];
+  const d = buildingDef(b.type);
   if (!d.workers || b.progress < 1) return 1;
   const need = Math.max(0.1, b.type === 'field' ? fieldNeed(state, b) : d.workers);
   return Math.min(1.5, staffOf(state, b) / need) * (state.staffRatio ?? 1);
@@ -420,7 +446,7 @@ export function staffEfficiency(state, b) {
 export function setStaff(state, id, delta) {
   const b = state.buildings.find((v) => v.id === id);
   if (!b || b.progress < 1) return { ok: false, reason: 'Nothing to staff' };
-  const d = BUILDINGS[b.type];
+  const d = buildingDef(b.type);
   if (!d.workers) return { ok: false, reason: 'This building needs no workers' };
   const need = b.type === 'field' ? fieldNeed(state, b) : d.workers;
   const cur = b.manualStaff != null ? b.manualStaff : Math.round(need * labour(state).ratio);
@@ -447,7 +473,7 @@ export function coverageAt(state, x, z, group) {
   let supply = 0;
   for (const b of done(state)) {
     if (!types.includes(b.type) || b.broken) continue;
-    const d = BUILDINGS[b.type], r = COVERAGE[b.type];
+    const d = buildingDef(b.type), r = COVERAGE[b.type];
     if (!r || (d.needsPower && !state.power)) continue;
     const dist = Math.hypot(x - (b.x + d.w / 2), z - (b.z + d.h / 2));
     if (dist > r) continue;
@@ -460,11 +486,11 @@ export function coverageAt(state, x, z, group) {
 }
 
 function localCoverage(state, group) {
-  const homes = done(state).filter((b) => BUILDINGS[b.type].housing);
+  const homes = done(state).filter((b) => buildingDef(b.type).housing);
   if (!homes.length) return 0;
   let served = 0;
   for (const h of homes) {
-    const d = BUILDINGS[h.type];
+    const d = buildingDef(h.type);
     served += Math.min(1, coverageAt(state, h.x + d.w / 2, h.z + d.h / 2, group));
   }
   return served / homes.length;
@@ -477,7 +503,7 @@ export function refresh(state) {
   const power = list.some((b) => b.type === 'solargrid');
   state.power = power;
   const thatch = hasTech(state, 'thatch_craft');
-  state.housing = list.reduce((s, b) => s + (BUILDINGS[b.type].housing || 0)
+  state.housing = list.reduce((s, b) => s + (buildingDef(b.type).housing || 0)
     + (thatch && (b.type === 'hut' || b.type === 'brickhouse') ? 20 : 0), 0);
   const cov = {};
   for (const group of Object.keys(SERVICE_GROUPS)) cov[group] = Math.round(localCoverage(state, group) * 100);
@@ -486,7 +512,7 @@ export function refresh(state) {
   state.staffRatio = l.manual > l.available ? l.available / l.manual : 1;
   const lateDry = state.month >= 8 && state.month <= 9;
   const waterCap = list.reduce((s, b) => {
-    const d = BUILDINGS[b.type];
+    const d = buildingDef(b.type);
     if (!d.water || b.broken || (d.needsPower && !power)) return s;
     return s + d.water * (b.type === 'well' && lateDry ? 0.4 : 1);
   }, 0);
@@ -494,8 +520,8 @@ export function refresh(state) {
   const sanitTech = hasTech(state, 'sanitation_tech') ? 1.3 : 1;
   const healthTech = hasTech(state, 'health_tech') ? 1.25 : 1;
   const has = (t) => list.some((b) => b.type === t);
-  const sanitation = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].sanitation || 0) * (b.type === 'latrine' ? sanitTech : 1), 0) / pop);
-  const care = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].health || 0) * healthTech, 0) / pop);
+  const sanitation = Math.min(1, list.reduce((s, b) => s + (buildingDef(b.type).sanitation || 0) * (b.type === 'latrine' ? sanitTech : 1), 0) / pop);
+  const care = Math.min(1, list.reduce((s, b) => s + (buildingDef(b.type).health || 0) * healthTech, 0) / pop);
   const education = clamp((((has('school') || has('brickschool') ? 0.6 : 0) + (has('secondary') ? 0.4 : 0)) * 0.5
     + (cov.education / 100) * 0.5) + (hasTech(state, 'literacy') ? 0.1 : 0));
   state.health = Math.round(clamp(20 + state.water * 0.32
@@ -509,7 +535,7 @@ export function refresh(state) {
     + education * 10 + (cov.security / 100) * 7
     + (hasTech(state, 'literacy') ? 5 : 0) + (hasTech(state, 'civic_tech') ? 8 : 0)
     + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
-  state.storage = 8000 + list.reduce((s, b) => s + (BUILDINGS[b.type].storage || 0), 0) * (hasTech(state, 'village_granary') ? 1.25 : 1);
+  state.storage = 8000 + list.reduce((s, b) => s + (buildingDef(b.type).storage || 0), 0) * (hasTech(state, 'village_granary') ? 1.25 : 1);
   return state;
 }
 
@@ -857,7 +883,7 @@ function economy(state, ratio) {
   for (const [key, offer] of Object.entries(POLICY_OFFERS)) if (state.policies?.[key]) upkeep += offer.upkeep;
   upkeep += (state.bridges?.length || 0) * 5000;
   for (const b of done(state)) {
-    const d = BUILDINGS[b.type];
+    const d = buildingDef(b.type);
     upkeep += d.upkeep || 0;
     const staff = d.workers ? staffEfficiency(state, b) : ratio;
     let earn = (d.income || 0) * staff * (0.6 + state.happiness / 250);
@@ -916,12 +942,42 @@ function environment(state) {
   }
 }
 
-function construct(state) {
-  const speed = (isRainy(state.month) ? 0.75 : 1.15) * (hasTech(state, 'thatch_craft') ? 1.15 : 1);
-  for (const b of state.buildings) {
-    if (b.progress >= 1) continue;
-    b.progress = Math.min(1, b.progress + speed / BUILDINGS[b.type].time);
-    if (b.progress >= 1) log(state, `${BUILDINGS[b.type].name} completed`, 'good', 'build');
+function construct(state, ratio) {
+  const weather = isRainy(state.month) ? 0.75 : 1.15;
+  const speed = weather * (hasTech(state, 'thatch_craft') ? 1.15 : 1);
+  // An active construction gang: idle workers speed up sites, overcommitment slows them.
+  const sites = state.buildings.filter((b) => b.progress < 1);
+  const gang = sites.length ? clamp(ratio * 1.3, 0.45, 1.6) : 1;
+  for (const b of sites) {
+    b.progress = Math.min(1, b.progress + speed * gang / buildingDef(b.type).time);
+    if (b.progress >= 1) log(state, `${buildingDef(b.type).name} completed`, 'good', 'build');
+  }
+}
+
+function materials(state, ratio) {
+  const m = state.materials;
+  const woodlots = countDone(state, 'woodlot');
+  const forestHealthy = state.forest > 12;
+  if (forestHealthy) {
+    m.poles = Math.min(400, m.poles + 2 + woodlots * 4);
+    state.forest = clamp(state.forest - 0.25);
+  }
+  for (const b of done(state)) {
+    const def = MATERIAL_BUILDINGS[b.type];
+    if (!def) continue;
+    const eff = staffEfficiency(state, b) * ratio;
+    let ok = true;
+    for (const [k, n] of Object.entries(def.needs || {})) {
+      if (k === 'bricks') { if (state.bricks < n) ok = false; }
+      else if ((m[k] || 0) < n) ok = false;
+    }
+    if (!ok) {
+      b.profit = 0;
+      continue;
+    }
+    if (def.needs?.bricks) state.bricks -= def.needs.bricks;
+    for (const [k, n] of Object.entries(def.needs || {})) if (k !== 'bricks') m[k] -= n;
+    for (const [k, n] of Object.entries(def.makes)) m[k] = Math.min(200, m[k] + n * eff);
   }
 }
 
@@ -1059,7 +1115,7 @@ export function advanceMonth(state) {
   state.month = (state.month + 1) % 12;
   if (state.month === 0) state.year += 1;
   researchProgress(state);
-  construct(state);
+  construct(state, labour(state).ratio);
   refresh(state);
   events(state);
   const { ratio } = labour(state);
@@ -1067,6 +1123,7 @@ export function advanceMonth(state) {
   feed(state);
   livestock(state);
   economy(state, ratio);
+  materials(state, ratio);
   environment(state);
   if (state.drive > 0) state.drive -= 1;
   refresh(state);
@@ -1140,6 +1197,7 @@ function baseState(seed) {
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
     herd: { cattle: 10, goats: 24, chickens: 50 },
     families: [], migration: 0, emigration: 0, remittances: 0, coverage: {}, staffRatio: 1,
+    materials: { poles: 60, cement: 12, iron: 6 },
     tech: [], research: null,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
@@ -1163,6 +1221,7 @@ export function migrate(data) {
   out.bridges = Array.isArray(data.bridges) ? data.bridges : [];
   out.herd = { ...base.herd, ...(data.herd || {}) };
   out.families = Array.isArray(data.families) ? data.families : [];
+  out.materials = { ...base.materials, ...(data.materials || {}) };
   out.tech = Array.isArray(data.tech) ? data.tech : [];
   out.research = data.research && typeof data.research === 'object' ? data.research : null;
   for (const b of out.buildings) {

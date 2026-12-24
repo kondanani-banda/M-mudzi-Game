@@ -13,6 +13,7 @@ test('upgrading replaces a building in place with salvage discount', () => {
   const cost = sim.upgradeCost(s, hut);
   assert.equal(cost.to, 'brickhouse');
   assert.equal(cost.cost, BUILDINGS.brickhouse.cost - Math.round(BUILDINGS.hut.cost * 0.35));
+  s.materials.bricks = 200;
   const res = sim.upgradeBuilding(s, hut.id);
   assert.ok(res.ok, res.reason);
   assert.equal(hut.type, 'brickhouse');

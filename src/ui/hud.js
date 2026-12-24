@@ -1,6 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
-  BUILDINGS, CATEGORIES, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PLOUGH, POLICY_OFFERS,
+  BUILDINGS, CATEGORIES, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS, MATERIALS,
+  MONTHS, PLOUGH, POLICY_OFFERS,
   ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TECH, TECH_BRANCHES, TIERS, TRANSPORT, PAVE_COST,
   isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
@@ -29,7 +30,7 @@ const MENU = [
     ['livestock', 'farm', 'Livestock<br>& Herd'],
   ] },
   { title: 'Tech & Upgrades', items: [
-    ['tech', 'star', 'Research<br>Tree'],
+    ['tech', 'star', 'Research<br>Tree'], ['materials', 'build', 'Materials<br>Chain'],
     ['irrigation', 'irrigation', 'Irrigation'], ['energy', 'solar', 'Solar Grid'], ['kiln', 'kiln', 'Brick Kiln'],
     ['finance', 'micro', 'Microfinance'], ['works', 'build', 'Works /<br>Bulk'],
   ] },
@@ -75,16 +76,20 @@ function chart(rows, series, { height = 100, unit = '' } = {}) {
 }
 
 function buildCard(state, type) {
-  const d = BUILDINGS[type];
+  const d = sim.buildingDef(type);
   const can = sim.affordability(state, type);
+  const mats = Object.entries(sim.materialNeed(state, type))
+    .map(([k, n]) => `${n} ${MATERIALS[k].name}`).join('');
+  const needs = Object.entries(d.needs || {}).map(([k, n]) => `${n} ${k === 'bricks' ? 'bricks' : MATERIALS[k].name}`).join('');
   const facts = [
     d.housing && `Houses ${d.housing}`, d.water && `Water for ${d.water}`, d.storage && `Stores ${fmt(d.storage)} kg`,
     d.sanitation && `Sanitation ${d.sanitation}`, d.income && `Earns ~MK ${fmt(d.income)}/mo`, d.upkeep && `Upkeep MK ${fmt(d.upkeep)}/mo`,
-    d.workers && `${d.workers} workers`,
+    d.workers && `${d.workers} workers`, d.makes && Object.entries(d.makes).map(([k, n]) => `+${n} ${MATERIALS[k].name}/mo`).join(''),
+    needs && `Uses ${needs}`,
   ].filter(Boolean).join(' · ');
   return `<button class="card" data-action="place" data-arg="${type}" ${can.ok ? '' : 'disabled'}>
     <b>${d.name}</b><span>${d.desc}</span><em>${facts}</em>
-    <strong>MK ${fmt(d.cost)}${d.bricks ? ` + ${fmt(d.bricks)} bricks` : ''}</strong>
+    <strong>MK ${fmt(d.cost)}${d.bricks ? ` + ${fmt(d.bricks)} bricks` : ''}${mats ? ` + ${mats}` : ''}</strong>
     ${can.ok ? '' : `<i>${can.reason}</i>`}</button>`;
 }
 
@@ -240,11 +245,21 @@ PANELS.works = (s) => {
 };
 
 for (const cat of Object.keys(CATEGORIES)) {
-  PANELS[cat] = (s) => [CATEGORIES[cat], `<div class="cards">${Object.keys(BUILDINGS).filter((t) => BUILDINGS[t].cat === cat).map((t) => buildCard(s, t)).join('')}</div>`];
+  PANELS[cat] = (s) => [CATEGORIES[cat], `<div class="cards">${Object.keys({ ...BUILDINGS, ...MATERIAL_BUILDINGS })
+    .filter((t) => sim.buildingDef(t).cat === cat).map((t) => buildCard(s, t)).join('')}</div>`];
 }
 
+PANELS.materials = (s) => ['Materials Chain', `<p class="dim">Poles and thatch are cut from your woodland (2/month, +4 per woodlot); a Brick Kiln fires bricks from firewood; a Cement Works turns bricks into cement; an Iron Sheet Workshop turns cement into roofing sheets. Every building requires its materials up front, and cancelling construction returns them.</p>
+  <div class="row"><span>Poles & Thatch</span><b>${fmt(s.materials.poles)}</b></div>
+  <div class="row"><span>Kiln Bricks</span><b>${fmt(s.bricks)}</b></div>
+  <div class="row"><span>Cement</span><b>${fmt(s.materials.cement)}</b></div>
+  <div class="row"><span>Iron Sheets</span><b>${fmt(s.materials.iron)}</b></div>
+  <div class="row"><span>Woodland cover</span><b>${Math.round(s.forest)}%</b></div>
+  <div class="row"><span>Construction gang</span><b>${sim.labour(s).idle} idle hands · ratio ${Math.round(sim.labour(s).ratio * 100)}%</b></div>
+  <hr><div class="cards">${Object.keys(MATERIAL_BUILDINGS).map((t) => buildCard(s, t)).join('')}</div>`];
+
 function staffControls(state, b) {
-  const need = b.type === 'field' ? sim.fieldNeed(state, b) : BUILDINGS[b.type].workers;
+  const need = b.type === 'field' ? sim.fieldNeed(state, b) : sim.buildingDef(b.type).workers;
   if (!need || b.progress < 1) return '';
   const staffed = sim.staffOf(state, b);
   const eff = Math.round(sim.staffEfficiency(state, b) * 100);
@@ -273,7 +288,7 @@ function inspector(state, selection) {
   }
   const b = state.buildings.find((x) => x.id === selection.id);
   if (!b) return null;
-  const d = BUILDINGS[b.type];
+  const d = sim.buildingDef(b.type);
   const l = sim.labour(state);
   const row = (k, v, cls = '') => `<div class="row"><span>${k}:</span><b class="${cls}">${v}</b></div>`;
   let body = '';
@@ -400,6 +415,8 @@ export class HUD {
       stat('health', `${state.health}%`, 'Health index'),
       stat('food', `${state.foodHappiness}%`, 'Food happiness'),
       stat('bag', `${state.fertiliser} bags`, 'Fertilizer in store'),
+      stat('build', `${fmt(state.materials.poles)}p · ${fmt(state.bricks)}b · ${fmt(state.materials.cement)}c · ${fmt(state.materials.iron)}i`,
+        'Poles/thatch, kiln bricks, cement and iron sheets for construction'),
       stat(state.power ? 'solar' : 'fire', state.power ? 'Grid' : `${fmt(state.fuel)} L`, 'Fuel / electricity'),
       `<div class="stat policy">${ICONS.bag}<span>${isAuctionOpen(state.month) ? 'Auction: <b class="up">Open</b>' : `Subsidy: <b class="${state.vouchers ? 'up' : 'down'}">${state.vouchers ? 'Active' : 'Used up'}</b>`}</span></div>`,
       FLAG,

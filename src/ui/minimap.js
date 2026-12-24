@@ -1,4 +1,4 @@
-import { BUILDINGS, COVERAGE, SERVICE_GROUPS, isRainy } from '../sim/data.js';
+import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, SERVICE_GROUPS, isRainy } from '../sim/data.js';
 import { HILL, MAP_H, MAP_W, RIVER, ROADS, distToPolyline } from '../sim/map.js';
 
 const SERVICE_COLOR = { water: '#4aa3e0', sanitation: '#b7d76a', health: '#e0574a',
@@ -26,7 +26,7 @@ export function drawMinimap(canvas, state, view, mode) {
     const woodlots = state.buildings.filter((b) => b.type === 'woodlot' && b.progress >= 1);
     const kilns = state.buildings.filter((b) => b.type === 'kiln' && b.progress >= 1);
     const near = (list, x, z, r) => list.some((b) => {
-      const d = BUILDINGS[b.type];
+      const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
       return Math.hypot(x - (b.x + d.w / 2), z - (b.z + d.h / 2)) < r;
     });
     for (let z = 0; z < MAP_H; z++) {
@@ -76,7 +76,7 @@ export function drawMinimap(canvas, state, view, mode) {
     for (const [x, z] of state.bridges) g.fillRect(x, z + 0.1, 1, 0.8);
   }
   for (const b of state.buildings) {
-    const d = BUILDINGS[b.type];
+    const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
     let color = COLORS[d.cat];
     if (b.type === 'field' && mode === 'soil') {
       const soil = b.soil ?? state.soil;
@@ -97,7 +97,7 @@ export function drawMinimap(canvas, state, view, mode) {
       if (b.progress < 1 || b.broken || !COVERAGE[b.type]) continue;
       const group = groups.find(([, types]) => types.includes(b.type))?.[0];
       if (!group) continue;
-      const d = BUILDINGS[b.type], r = COVERAGE[b.type];
+      const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]), r = COVERAGE[b.type];
       g.fillStyle = SERVICE_COLOR[group] + '22';
       g.strokeStyle = SERVICE_COLOR[group] + 'aa';
       g.lineWidth = 0.25;
@@ -114,10 +114,10 @@ export function drawMinimap(canvas, state, view, mode) {
       let water = 0;
       for (const b of state.buildings) {
         if (!SERVICE_GROUPS.water.includes(b.type) || b.progress < 1 || b.broken || !COVERAGE[b.type]) continue;
-        const bd = BUILDINGS[b.type];
+        const bd = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
         if (Math.hypot(x - (b.x + bd.w / 2), z - (b.z + bd.h / 2)) <= COVERAGE[b.type]) water += bd.water || 0;
       }
-      const homes = Math.max(1, state.buildings.filter((b) => b.progress >= 1 && BUILDINGS[b.type].housing).length);
+      const homes = Math.max(1, state.buildings.filter((b) => b.progress >= 1 && (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]).housing).length);
       if (water < state.pop / homes) g.fillRect(x - 0.4, z - 0.4, 0.8, 0.8);
     }
   }

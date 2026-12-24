@@ -58,6 +58,7 @@ export const CATEGORIES = {
   farming: 'Farming / Agri',
   water: 'Water & Sanitation',
   commerce: 'Commerce / Mills',
+  materials: 'Materials Chain',
   services: 'Services / Clinic',
 };
 
@@ -187,6 +188,43 @@ export const ROAD_DEFS = {
     desc: 'Dirt track linking farms and compounds to the main road. Improves farm-gate prices and travel.' },
   bridge: { name: 'Timber Bridge', w: 1, h: 1, cost: 350000,
     desc: 'Spans a river tile between two banks. Connects fields across the water.' },
+};
+
+// Materials chain: local poles/thatch -> kiln bricks -> workshop cement & iron sheets.
+export const MATERIALS = {
+  poles: { name: 'Poles & Thatch', icon: '🌾', desc: 'Cut from woodlots; used for huts, cribs, fields and schools.' },
+  bricks: { name: 'Kiln Bricks', icon: '🧱', desc: 'Fired by a Brick Kiln from forest wood; used for masonry.' },
+  cement: { name: 'Cement', icon: '🧱', desc: 'Made at a Cement Works from kiln bricks and cash; needed for clinics and secondary schools.' },
+  iron: { name: 'Iron Sheets', icon: '🏭', desc: 'Rolled at a Workshop from cement and cash; used for factories, mills and the boma.' },
+};
+
+// Cost in production materials per building type (money is still paid as before).
+export const MATERIAL_COST = {
+  hut: { poles: 4 }, crib: { poles: 3 }, silo: { poles: 2 },
+  field: { poles: 1 }, well: { poles: 3 }, borehole: { poles: 4 },
+  solarpump: { poles: 4 }, latrine: { poles: 2 }, school: { poles: 5 },
+  woodlot: { poles: 1 }, kraal: { poles: 5 }, brickhouse: { bricks: 120 },
+  townblock: { bricks: 220 }, clinic: { bricks: 100, cement: 4 }, hospital: { bricks: 220, cement: 12 },
+  brickschool: { bricks: 180 }, secondary: { bricks: 200, cement: 6 }, stalls: { poles: 4 },
+  market: { bricks: 180, cement: 5 }, chigayo: { bricks: 100, iron: 5 }, kiln: { bricks: 60 },
+  fishery: { poles: 4 }, factory: { bricks: 240, cement: 8, iron: 10 },
+  ginnery: { bricks: 160, iron: 6 }, tobaccobarn: { bricks: 90, iron: 4 },
+  depot: { bricks: 140, iron: 6 }, solargrid: { bricks: 56, iron: 8 },
+  police: { bricks: 120, cement: 4 }, hall: { bricks: 180, iron: 6 },
+  golosale: { bricks: 40 }, tailor: { bricks: 40 }, bikeshop: { bricks: 30 },
+  mobilemoney: { bricks: 20 }, auction: { bricks: 250 }, kiosk: { bricks: 20, cement: 4 },
+  cementworks: { bricks: 80 }, workshop: { bricks: 80, cement: 4 },
+};
+
+export const MATERIAL_BUILDINGS = {
+  cementworks: { cat: 'commerce', name: 'Cement Works', w: 4, h: 3, cost: 2400000, time: 2,
+    workers: 25, income: 120000, tier: 2, needs: { bricks: 400 },
+    makes: { cement: 12 }, upkeep: 40000,
+    desc: 'Fires kiln bricks into cement: +12 cement per month.' },
+  workshop: { cat: 'commerce', name: 'Iron Sheet Workshop', w: 4, h: 3, cost: 4200000, time: 2,
+    workers: 30, income: 180000, tier: 2, needs: { cement: 4 },
+    makes: { iron: 8 }, upkeep: 60000,
+    desc: 'Rolls iron roofing sheets: +8 sheets per month.' },
 };
 
 // Age-of-Empires-style research: prerequisites, research time and mutually exclusive branches.

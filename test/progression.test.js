@@ -21,6 +21,9 @@ function turn(s) {
     if (sim.salePrice(s, good) > 0 && (good !== 'tobacco' || (s.month >= 3 && s.month <= 8))) sim.sell(s, good, 1e9);
   }
   if (s.stock.maize < s.pop * 4) sim.buyMaize(s, s.pop * 3);
+  // Advance up the materials chain as the village grows.
+  if (!has(s, 'cementworks') && s.tier >= 2 && s.bricks > 1200) place(s, 'cementworks');
+  if (!has(s, 'workshop') && has(s, 'cementworks') && s.materials.cement > 24) place(s, 'workshop');
   if (s.month === 9 || s.month === 10) sim.buyFertiliser(s, Math.min(s.vouchers, 24), true);
   if (s.armyworm) sim.sprayArmyworm(s);
   for (const b of s.buildings) if (b.broken) sim.repair(s, b.id);
