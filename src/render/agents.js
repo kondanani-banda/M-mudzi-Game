@@ -239,6 +239,7 @@ export class Agents {
   // Daily schedule: water at dawn, fields or school, market, then home.
   plan(v, i) {
     const h = this.hour;
+    const marketDay = Math.floor(this.clock / DAY_SECONDS) % 4 === 0;
     const pick = (list) => list[Math.floor(rnd() * list.length)];
     let kind = 'home';
     let activity = 'Resting at home';
@@ -247,12 +248,12 @@ export class Agents {
       else activity = 'Preparing breakfast';
     } else if (h >= 8 && h < 14) {
       if (v.child) [kind, activity] = ['school', 'Learning and playing at school'];
-      else if (i % 3 === 0) [kind, activity] = ['market', 'Trading at the market'];
+      else if (i % 3 === 0 || (marketDay && i % 2 === 0)) [kind, activity] = ['market', marketDay ? 'At the weekly market' : 'Trading at the market'];
       else if (i % 7 === 0) [kind, activity] = ['water', 'Fetching water'];
       else [kind, activity] = ['field', 'Tending the fields'];
     } else if (h >= 14 && h < 18.5) {
       if (v.child) [kind, activity] = ['school', 'Playing football'];
-      else if (i % 2) [kind, activity] = ['market', 'Shopping and visiting'];
+      else if (i % 2 || marketDay) [kind, activity] = ['market', marketDay ? 'Visiting the weekly market' : 'Shopping and visiting'];
       else [kind, activity] = ['water', 'Fetching water'];
     }
     let place = kind === 'home' ? v.home : pick(this.places[kind] || []);

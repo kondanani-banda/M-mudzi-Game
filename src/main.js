@@ -3,6 +3,7 @@ import * as sim from './sim/game.js';
 import { BUILDINGS, isRainy, TRANSPORT } from './sim/data.js';
 import { World } from './render/scene.js';
 import { Agents } from './render/agents.js';
+import { Sound } from './render/audio.js';
 import { HUD } from './ui/hud.js';
 import { drawMinimap } from './ui/minimap.js';
 
@@ -23,7 +24,8 @@ try {
   throw err;
 }
 const agents = new Agents(world);
-const hud = new HUD(document.getElementById('hud'), { action });
+const sound = new Sound();
+const hud = new HUD(document.getElementById('hud'), { action, unlock: () => sound.unlock() });
 
 function storage(fn, fallback) {
   try { return fn(); } catch { return fallback; }
@@ -57,7 +59,10 @@ function refreshWorld() {
 }
 
 const attempt = (result) => {
-  if (result && !result.ok) notify(result.reason);
+  if (result && !result.ok) {
+    notify(result.reason);
+    sound.cue('error');
+  }
   return result;
 };
 
@@ -81,6 +86,7 @@ function action(name, arg) {
     case 'ledger': hud.showLedger(state); break;
     case 'goals': hud.showGoals(state); break;
     case 'annualToggle': state.showAnnualReport = false; hud.modal(null); break;
+    case 'mute': hud.setMuted(sound.toggle()); break;
     case 'closeModal': started = true; hud.modal(null); break;
     case 'speed': ui.speed = Number(arg); break;
     case 'mapMode': ui.mapMode = arg; break;
@@ -133,6 +139,9 @@ function action(name, arg) {
     }
     default: break;
   }
+  sound.cue(/sell|sellAllCash|loan|repay/.test(name) ? 'coin'
+    : /place|build|upgrade|flag|start/.test(name) ? 'build'
+    : /goals|closeModal/.test(name) ? 'star' : 'click');
   refreshWorld();
   draw();
 }
@@ -148,7 +157,7 @@ function ghostTile() {
 
 const canvas = world.renderer.domElement;
 let down = null;
-canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, button: e.button }; });
+canvas.addEventListener('pointerdown', (e) => { sound.unlock(); down = { x: e.clientX, y: e.clientY, button: e.button }; });
 canvas.addEventListener('pointermove', (e) => { ui.hover = { x: e.clientX, y: e.clientY }; });
 canvas.addEventListener('pointerup', (e) => {
   if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
@@ -176,6 +185,7 @@ minimap.addEventListener('click', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  sound.unlock();
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   // Let Space activate a focused button instead of also toggling pause.
   if (e.code === 'Space' && e.target.tagName === 'BUTTON') return;
@@ -238,14 +248,17 @@ function frame(now) {
     sim.advanceMonth(state);
     refreshWorld();
     save(true);
-    if (state.tier > tier) hud.showGoals(state);
+    if (state.tier > tier) { sound.cue('star'); hud.showGoals(state); }
     else if (state.year > year && state.showAnnualReport) hud.showAnnual(state, year);
+    else if (state.log[0]?.level === 'bad') sound.cue('error');
   }
   // Before the first choice the village idles gently behind the menu.
   const lively = started ? (ui.speed === 0 ? 0 : 1 + (ui.speed - 1) * 0.35) : 0.6;
   const mud = isRainy(state.month) ? TRANSPORT[state.transport].mud : 1;
   agents.update(dt, lively, mud);
-  world.animate(dt, time, state);
+  const pouring = world.animate(dt, time, state, agents.hour);
+  const mills = state.buildings.some((b) => b.type === 'chigayo' && b.progress >= 1 && !b.broken && (state.power || state.fuel > 0));
+  sound.update(dt, { hour: agents.hour, pouring, rainy: isRainy(state.month), mills, paused: speed === 0 });
   sinceHud += dt;
   if (sinceHud > 0.2 || ui.placing) {
     sinceHud = 0;

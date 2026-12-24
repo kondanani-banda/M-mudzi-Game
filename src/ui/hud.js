@@ -8,6 +8,9 @@ import { FLAG, ICONS } from './icons.js';
 
 const { fmt } = sim;
 const money = (n) => (n >= 1e7 ? `MK ${(n / 1e6).toFixed(1)}M` : `MK ${fmt(n)}`);
+const stored = (key, fallback) => {
+  try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+};
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const MENU = [
@@ -221,7 +224,7 @@ export class HUD {
     root.innerHTML = `
       <header id="top">
         <div id="stats"></div>
-        <div class="corner"><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Menu">${ICONS.gear}</button></div>
+        <div class="corner"><button data-action="mute" title="Toggle sound" id="mute">${ICONS.soundOn}</button><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Menu">${ICONS.gear}</button></div>
         <div id="seasonbar"></div>
       </header>
       <div id="speed">
@@ -242,9 +245,16 @@ export class HUD {
         `<button data-action="open" data-arg="${id}">${ICONS[icon]}<span>${label}</span></button>`).join('')}</div></div>`).join('')}</nav>
       <div id="modal" hidden></div>`;
     root.addEventListener('click', (e) => {
+      this.handlers.unlock?.();
       const el = e.target.closest('[data-action]');
       if (el && el.tagName !== 'SELECT' && !el.disabled) this.handlers.action(el.dataset.action, el.dataset.arg);
     });
+    this.setMuted(stored('mmudzi-muted', '0') === '1');
+  }
+
+  setMuted(muted) {
+    this.$('#mute').innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
+    this.$('#mute').title = muted ? 'Unmute sound' : 'Mute sound';
     root.addEventListener('change', (e) => {
       if (e.target.dataset.action === 'crop') {
         this.handlers.action('crop', `${e.target.dataset.arg}:${e.target.value}`);

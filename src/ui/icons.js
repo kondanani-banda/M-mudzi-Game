@@ -41,6 +41,8 @@ export const ICONS = {
   faster: svg('<path d="M0 6l8 6-8 6zM8 6l8 6-8 6zM16 6l8 6-8 6z" fill="currentColor"/>'),
   hourglass: svg('<path d="M5 2h14v3l-5 7 5 7v3H5v-3l5-7-5-7z" fill="#e3c88e" stroke="#8a6a35" stroke-width="1.3"/><path d="M7 5h10l-5 6zM7 19h10l-5-6z" fill="#d99a4a"/>'),
   chart: svg('<rect x="2" y="3" width="20" height="18" rx="2" fill="#efe4cc"/><path d="M5 16l4-5 3 3 6-8" fill="none" stroke="#c96a2b" stroke-width="2"/><path d="M5 19h14" stroke="#8a7252" stroke-width="1.5"/>'),
+  soundOn: svg('<path d="M3 9h4l6-5v16l-6-5H3z" fill="#e8d3a0"/><path d="M16 8a5 5 0 0 1 0 8M19 5a9 9 0 0 1 0 14" fill="none" stroke="#8fdc5a" stroke-width="2"/>'),
+  soundOff: svg('<path d="M3 9h4l6-5v16l-6-5H3z" fill="#e8d3a0"/><path d="M16 9l6 6M22 9l-6 6" stroke="#ff7a66" stroke-width="2"/>'),
 };
 
 export const FLAG = `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="Flag of Malawi">

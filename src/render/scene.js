@@ -131,6 +131,13 @@ export class World {
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.03;
     this.scene.add(this.hemi, this.sun, this.sun.target);
+    // Warm pools of light around the settlement after dusk.
+    this.nightLights = [[28, 2.4, 28], [38, 2.4, 19], [15, 2.4, 24]].map(([x, y, z]) => {
+      const light = new THREE.PointLight('#ffb45a', 0, 18, 1.6);
+      light.position.set(x, y, z);
+      this.scene.add(light);
+      return light;
+    });
 
     this.buildings = new Map();
     this.raycaster = new THREE.Raycaster();
@@ -527,7 +534,7 @@ export class World {
     });
   }
 
-  animate(dt, time, state) {
+  animate(dt, time, state, hour = 12) {
     const rainy = isRainy(state.month);
     // Downpours come and go during the rainy season.
     const pouring = rainy && Math.sin(time * 0.11) + Math.sin(time * 0.047) > 0.55;
@@ -537,12 +544,23 @@ export class World {
       if (this.rain.position.y < -6) this.rain.position.y = 0;
     }
     const k = 1 - Math.exp(-dt * 1.5);
-    this.sun.intensity += ((pouring ? 1.3 : 2.5) - this.sun.intensity) * k;
-    const sky = new THREE.Color(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc');
+    const day = smooth(5, 7.5, hour) * (1 - smooth(17.5, 20, hour));
+    const twilight = Math.max(0, 1 - Math.min(Math.abs(hour - 6.3), Math.abs(hour - 18.3)) / 2.2);
+    const sunAngle = ((hour - 6) / 12) * Math.PI;
+    this.sun.position.set(-4 + Math.cos(sunAngle) * 22, Math.max(6, 30 * Math.sin(sunAngle) + 4), 40);
+    this.sun.intensity += ((pouring ? 1.3 : 2.5) * (0.1 + 0.9 * day) - this.sun.intensity) * k;
+    this.sun.color.set(twilight > 0.4 ? '#ffba7a' : day < 0.2 ? '#8098c8' : '#ffe6bd');
+    this.hemi.intensity += (0.38 + 1.52 * day - this.hemi.intensity) * k;
+    const sky = new THREE.Color('#1b2638')
+      .lerp(new THREE.Color(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc'), day)
+      .lerp(new THREE.Color('#e8a878'), twilight * 0.35);
     this.scene.background.lerp(sky, k);
     this.scene.fog.color.copy(this.scene.background);
-    this.water.position.y = rainy ? 0.07 : -0.05;
-    this.water.material.color.set(rainy ? '#5f8c92' : '#4a8ea6');
+    this.renderer.toneMappingExposure = 0.78 + day * 0.32;
+    for (const light of this.nightLights) light.intensity += ((1 - day) * 4.5 - light.intensity) * k;
+    const riverY = state.drought ? -0.14 : rainy ? 0.08 : -0.05;
+    this.water.position.y += (riverY - this.water.position.y) * k;
+    this.water.material.color.set(state.drought ? '#3c6b76' : rainy ? '#5f8c92' : '#4a8ea6');
 
     this.smoke.forEach((p, i) => {
       const src = this.chimneys[i % Math.max(1, this.chimneys.length)];
@@ -565,5 +583,6 @@ export class World {
     t.set(cx, 0, cz);
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    return pouring;
   }
 }
