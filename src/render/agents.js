@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { BUILDINGS } from '../sim/data.js';
 import { MAP_H, MAP_W, ROADS, T, terrainAt } from '../sim/map.js';
-import { Kit, MATERIAL, reseed, rnd } from './kit.js';
+import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
 
 const FIRST = ['Chikondi', 'Thokozani', 'Mphatso', 'Tadala', 'Kondwani', 'Yamikani', 'Chimwemwe', 'Takondwa', 'Limbani', 'Alinafe', 'Dalitso', 'Temwa', 'Pemphero', 'Zikomo', 'Mayamiko', 'Lusayo'];
 const LAST = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe', 'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo'];
@@ -112,7 +112,10 @@ function vehicle(kind) {
     for (let i = 0; i < 5; i++) k.ball(-0.52 + (i % 3) * 0.22, 0.44 + (i > 2 ? 0.15 : 0), 0, 0.15, '#ded3b4', 0.8, 1);
     k.rod([0.05, 0.3, 0], [0.55, 0.35, 0], 0.025, '#6e4a2c');
   }
-  return k.mesh();
+  const mesh = new THREE.Mesh(k.geometry(), SOLID);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 // A* over the tile grid; roads are preferred and buildings avoided.
@@ -156,6 +159,14 @@ function heapPop(heap) {
   return top;
 }
 
+// Scratch buffers reused by every path request: villager planning used to
+// allocate three typed arrays per call, which is pure garbage-collector work on
+// a phone.
+const PATH_SIZE = MAP_W * MAP_H;
+const costBuf = new Float64Array(PATH_SIZE);
+const prevBuf = new Int32Array(PATH_SIZE);
+const settledBuf = new Uint8Array(PATH_SIZE);
+
 export function findPath(blocked, from, to) {
   const clampX = (v) => Math.max(0, Math.min(MAP_W - 1, Math.floor(v) || 0));
   const clampZ = (v) => Math.max(0, Math.min(MAP_H - 1, Math.floor(v) || 0));
@@ -163,10 +174,9 @@ export function findPath(blocked, from, to) {
   const goal = clampZ(to[1]) * MAP_W + clampX(to[0]);
   const gx = goal % MAP_W;
   const gz = (goal / MAP_W) | 0;
-  const size = MAP_W * MAP_H;
-  const cost = new Float64Array(size).fill(Infinity);
-  const prev = new Int32Array(size).fill(-1);
-  const settled = new Uint8Array(size);
+  const cost = costBuf.fill(Infinity);
+  const prev = prevBuf.fill(-1);
+  const settled = settledBuf.fill(0);
   const heap = [];
   cost[start] = 0;
   heapPush(heap, 0, start);
@@ -216,7 +226,7 @@ class InstancePool {
   set(variant) {
     let entry = this.sets[variant];
     if (!entry) {
-      const mesh = new THREE.InstancedMesh(this.geometryFor(variant), MATERIAL, this.capacity);
+      const mesh = new THREE.InstancedMesh(this.geometryFor(variant), SOLID, this.capacity);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.castShadow = true;
       mesh.receiveShadow = true;

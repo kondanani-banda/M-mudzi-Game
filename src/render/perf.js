@@ -1,29 +1,55 @@
 // Frame-time governor: keeps the game playable on weak hardware by trading
 // visual detail for frames instead of letting the browser crawl.
 //
-// It watches a rolling window of frame times, steps down a quality tier when
-// the median frame is too slow, and creeps back up when there is headroom to
-// spare. Choices are deliberately conservative: dropping detail is cheap and
-// instant, raising it again waits a while so the game cannot oscillate.
+// Phones need a different starting point from desktops: a Kirin or Snapdragon
+// reports eight cores and plenty of RAM, so core counts say nothing, while a
+// tile-based GPU pays dearly for multi-sample antialiasing, a 1536px shadow map
+// re-rendered every frame and a 1.5x pixel ratio. Mobile therefore starts at
+// "low" and the governor judges the rest from real frame times.
 export const TIERS = ['minimum', 'low', 'medium', 'high'];
 
 export const QUALITY = {
-  high: { pixelRatio: 1.5, shadowSize: 1536, shadows: true, vegetation: 1, rain: 1, villagers: 130, animals: 44 },
-  medium: { pixelRatio: 1.25, shadowSize: 1024, shadows: true, vegetation: 0.8, rain: 0.75, villagers: 100, animals: 34 },
-  low: { pixelRatio: 1, shadowSize: 512, shadows: true, vegetation: 0.55, rain: 0.5, villagers: 70, animals: 22 },
-  minimum: { pixelRatio: 0.75, shadowSize: 0, shadows: false, vegetation: 0.3, rain: 0.25, villagers: 45, animals: 12 },
+  high: {
+    pixelRatio: 1.5, antialias: true, shadowSize: 1536, shadows: true, shadowHz: 60,
+    vegetation: 1, rain: 2600, terrain: 1, smoke: 60, villagers: 130, animals: 44,
+  },
+  medium: {
+    pixelRatio: 1.25, antialias: false, shadowSize: 1024, shadows: true, shadowHz: 30,
+    vegetation: 0.8, rain: 1800, terrain: 0.75, smoke: 36, villagers: 100, animals: 34,
+  },
+  low: {
+    pixelRatio: 1, antialias: false, shadowSize: 512, shadows: true, shadowHz: 15,
+    vegetation: 0.55, rain: 900, terrain: 0.55, smoke: 16, villagers: 70, animals: 22,
+  },
+  minimum: {
+    pixelRatio: 0.85, antialias: false, shadowSize: 0, shadows: false, shadowHz: 0,
+    vegetation: 0.28, rain: 400, terrain: 0.4, smoke: 0, villagers: 45, animals: 12,
+  },
 };
 
 export const qualityOf = (tier) => QUALITY[TIERS.includes(tier) ? tier : 'high'];
 
+// Phones and tablets: a coarse pointer on a small screen, or a mobile user agent.
+export function isMobile(env = {}) {
+  if (typeof env.mobile === 'boolean') return env.mobile;
+  const ua = env.userAgent ?? '';
+  if (/Android|iPhone|iPod|iPad|Windows Phone|Mobile Safari|HuaweiBrowser|MIUI/i.test(ua)) return true;
+  return Boolean(env.coarsePointer) && (env.screenWidth ?? 1024) < 900;
+}
+
 // A first guess before a single frame has been measured.
 export function detectTier(env = {}) {
   const cores = env.hardwareConcurrency ?? 4;
-  const memory = env.deviceMemory ?? 4; // Chrome and Android only
+  const memory = env.deviceMemory ?? 4;
   const dpr = env.devicePixelRatio ?? 1;
+  if (isMobile(env)) {
+    // Judged by device class rather than by core count, which phones inflate.
+    if (cores <= 4 || memory <= 2 || dpr >= 3.5) return 'minimum';
+    return 'low';
+  }
   if (cores <= 2 || memory <= 2) return 'low';
   if (cores <= 4 || memory <= 4) return 'medium';
-  // A 4K screen or a high-density phone shades far more pixels per frame.
+  // A 4K monitor shades far more pixels per frame than a laptop panel.
   if (dpr >= 3) return 'medium';
   return 'high';
 }
@@ -62,7 +88,7 @@ export class PerfGovernor {
     };
   }
 
-  // Nothing measured while the tab is hidden or the WebGL context is lost.
+  // Nothing measured while the tab is hidden, pinned, or the context is lost.
   pause() {
     this.paused = true;
     this.samples.length = 0;
@@ -71,6 +97,18 @@ export class PerfGovernor {
   resume() {
     this.paused = false;
     this.samples.length = 0;
+  }
+
+  // Pins a tier by hand: the governor stops second-guessing the choice.
+  pin(tier) {
+    const index = TIERS.indexOf(tier);
+    if (index < 0) return;
+    this.index = index;
+    this.samples.length = 0;
+    this.since = 0;
+    this.slowRun = 0;
+    this.fastRun = 0;
+    for (const fn of this.listeners) fn(this.tier, this.quality);
   }
 
   sample(dtSeconds) {
@@ -94,7 +132,10 @@ export class PerfGovernor {
       // Two slow windows in a row: one bad window can just be a heavy moment
       // (a month ticking over, a wave of smoke) rather than the device.
       this.slowRun += 1;
-      if (this.index > 0 && this.slowRun >= 2 && this.since >= this.cooldown) this.adopt(this.index - 1);
+      if (this.index > 0 && this.slowRun >= 2 && this.since >= this.cooldown) {
+        // Severely slow (below ~23 fps) means "this tier is hopeless": skip one.
+        this.adopt(this.index - (median > this.slow * 2 ? 2 : 1));
+      }
       return;
     }
     this.slowRun = 0;
@@ -114,6 +155,7 @@ export class PerfGovernor {
     this.index = Math.max(0, Math.min(TIERS.length - 1, index));
     this.since = 0;
     this.slowRun = 0;
+    this.fastRun = 0;
     this.framesSinceEval = 0;
     this.samples.length = 0;
     for (const fn of this.listeners) fn(this.tier, this.quality);

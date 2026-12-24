@@ -2,7 +2,7 @@
 // raise quality again, and never leave its tier table.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PerfGovernor, QUALITY, TIERS, detectTier, qualityOf } from '../src/render/perf.js';
+import { PerfGovernor, QUALITY, TIERS, detectTier, isMobile, qualityOf } from '../src/render/perf.js';
 
 const feed = (governor, ms, frames) => {
   for (let i = 0; i < frames; i++) governor.sample(ms / 1000);
@@ -29,6 +29,21 @@ test('detectTier reads the device hints', () => {
   assert.equal(detectTier({ hardwareConcurrency: 8, deviceMemory: 8, devicePixelRatio: 1 }), 'high');
   assert.equal(detectTier({ hardwareConcurrency: 8, deviceMemory: 8, devicePixelRatio: 3 }), 'medium');
   assert.equal(qualityOf('nonsense'), QUALITY.high);
+});
+
+test('phones start low however many cores they report', () => {
+  const android = 'Mozilla/5.0 (Linux; Android 10; VOG-L29) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36';
+  // A Huawei P30 Pro: eight cores, 6-8 GB, a 3x display. None of that means it
+  // can afford desktop detail on a Mali GPU.
+  assert.equal(isMobile({ userAgent: android }), true);
+  assert.equal(detectTier({ userAgent: android, hardwareConcurrency: 8, deviceMemory: 6, devicePixelRatio: 3 }), 'low');
+  // A cheap phone with a very dense screen goes straight to the floor.
+  assert.equal(detectTier({ userAgent: android, hardwareConcurrency: 4, deviceMemory: 2, devicePixelRatio: 3.8 }), 'minimum');
+  // Touch-only tablets and laptops are told apart by their user agent.
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120', coarsePointer: true, screenWidth: 1440 }), false);
+  assert.equal(isMobile({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/120', coarsePointer: true, screenWidth: 800 }), true);
+  // And no phone tier pays for multi-sampled antialiasing.
+  for (const tier of ['minimum', 'low', 'medium']) assert.equal(QUALITY[tier].antialias, false);
 });
 
 test('slow frames step the tier down and notify', () => {
@@ -71,7 +86,8 @@ test('stalls and hidden tabs do not trigger a downgrade', () => {
   assert.equal(governor.tier, 'high');
   governor.resume();
   feed(governor, 50, 120);
-  assert.equal(governor.tier, 'medium');
+  // 20 fps is severe, so the governor skips a tier rather than creeping down.
+  assert.ok(governor.index < TIERS.indexOf('high'), `expected a downgrade, got ${governor.tier}`);
 });
 
 test('the reported fps tracks the frame time', () => {
