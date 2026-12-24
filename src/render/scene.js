@@ -176,6 +176,15 @@ export class World {
     this.camera.position.copy(this.controls.target).add(offset);
   }
 
+  zoom(dir) {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const len = Math.max(this.controls.minDistance, Math.min(this.controls.maxDistance,
+      offset.length() * (dir > 0 ? 0.82 : 1.22)));
+    offset.setLength(len);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+  }
+
   resize() {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;

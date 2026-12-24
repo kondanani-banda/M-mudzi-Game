@@ -1,14 +1,14 @@
 # M'mudzi — Malawi Village to Town Simulator
 
 *M'mudzi* (Chichewa, "in the village") is a browser colony-builder: grow a rural Malawian
-village into a self-sustaining boma. Built with Three.js; all models, textures and icons
-are generated in code.
+village into a self-sustaining boma. Built with Three.js; all models, textures, icons and
+sound are generated in code.
 
 ## Run
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173
+npm run dev      # http://localhost:3000
 npm test         # simulation tests, including automated playthroughs
 npm run build    # static site in dist/
 npm run standalone   # one self-contained mmudzi-standalone.html, no server needed
@@ -16,31 +16,39 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 
 ## Play
 
-- **Two starts:** *New Village* (year 1, 240 people) or *Trading Centre* (year 4, 1,420 people).
-- **Calendar:** one month is 20 seconds at normal speed. Plant Nov–Dec, survive the
-  January–March lean season, harvest in April, sell tobacco April–September.
-- **Tiers:** finish the milestones at the top of the screen to go Village → Trading Centre → Boma.
+- **Four starts:** *Trading Centre* (year 4, 1,420 people), *New Village* (year 1, 240 people),
+  *Drought Years* and *River Floodplain*.
+- **Calendar:** one month is 20 seconds at normal speed, with a 24-hour day/night cycle.
+  Plant Nov–Dec, survive the January–March lean season, harvest in April, sell tobacco
+  April–September. The seasonal bar and "months of grain left" indicator show your runway.
+- **Tiers:** finish the milestones at the top of the screen to go Village → Trading Centre → Boma,
+  then keep playing in sandbox mode with a final score and achievements.
 - **Controls:** drag to pan, right-drag to orbit, scroll to zoom, `Q`/`E` rotate,
   `Space` pause, `1`–`3` speed, `Esc` cancel, `Home` reset view, `Shift`-click to keep placing.
-- The game autosaves every month in your browser.
+  On-screen camera buttons work on touch devices.
+- **Management:** per-field soil, crop rotation and fallow; in-place building upgrades;
+  village council levies, extension officers, grain bank and crop insurance; bulk orders;
+  village ledger with charts and yearly reviews.
+- **Saves:** 3 autosaving browser slots, export/import JSON, and automatic migration of old saves.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/sim/` | Pure JavaScript simulation: calendar, crops, economy, events, progression |
-| `src/render/` | Terrain, procedural models, weather, villagers and traffic |
-| `src/ui/` | HUD, panels, minimap |
+| `src/sim/` | Pure JavaScript simulation: calendar, crops, economy, policies, events, progression |
+| `src/render/` | Terrain, procedural models, weather, lighting, sound, villagers and traffic |
+| `src/ui/` | HUD, panels, charts, minimap overlays |
 | `test/` | `node --test` suites |
 
 ## Scope against the design spec
 
-**In:** two seasons and monthly crop cycle, 9 crops, lean season and grain storage losses,
-diesel/electric maize mill, ganyu labour, VSLA loans, FISP vouchers, transport ladder,
-brick kilns and deforestation, three progression tiers, dynamic rain and river level,
-villagers with daily routines, soil/forest minimap overlays.
+**In:** two seasons and monthly crop cycle, 9 crops, lean season and grain storage losses
+(shared capacity across all produce), diesel/electric maize mill, ganyu labour, VSLA loans,
+FISP vouchers, transport ladder, brick kilns and deforestation, three progression tiers,
+dynamic rain and river level, villagers with daily routines and weekly market days,
+per-field soil/rotation/fallow and spatial soil/forest minimap overlays, seasonal outlook,
+council policies, achievements and score.
 
 **Simplified:** livestock are a single kraal; roads are fixed (only paving is an upgrade);
-health, soil and forest cover are district-wide values (the minimap overlays are not per-tile heatmaps); population is aggregate, with a sample of villagers shown.
-
-**Not yet:** free-form road building, per-household simulation, sound, a choice of district.
+health, water and forest cover are district-wide values (forest heatmaps are derived from
+cover plus local woodlots and kilns); population is aggregate, with a sample of villagers shown.

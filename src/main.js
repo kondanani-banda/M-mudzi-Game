@@ -38,7 +38,7 @@ const hasSave = () => Array.from({ length: SLOT_COUNT }, (_, i) => i + 1)
 function slotSummary(n) {
   const data = readSlot(n);
   if (!data || typeof data.year !== 'number') return 'Empty';
-  return `Year ${data.year}, ${sim.fmt(data.pop)} people, Tier ${data.tier ?? 1}${data.difficulty && data.difficulty !== 'normal' ? ` · ${data.difficulty}` : ''}`;
+  return `Year ${data.year}, ${sim.fmt(data.pop ?? 0)} people, Tier ${data.tier ?? 1}${data.difficulty && data.difficulty !== 'normal' ? ` · ${data.difficulty}` : ''}`;
 }
 
 function save(quiet, slot = ui.slot) {
@@ -116,6 +116,9 @@ function action(name, arg) {
     case 'closeModal': started = true; hud.modal(null); break;
     case 'speed': ui.speed = Number(arg); break;
     case 'mapMode': ui.mapMode = arg; break;
+    case 'rotate': world.rotate(Number(arg) * Math.PI / 12); break;
+    case 'zoom': world.zoom(Number(arg)); break;
+    case 'resetCam': world.resetCamera(); break;
     case 'open':
       hud.open = hud.open === arg || !arg ? null : arg;
       ui.placing = null;

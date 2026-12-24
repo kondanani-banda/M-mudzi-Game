@@ -248,6 +248,13 @@ export class HUD {
         <button data-action="speed" data-arg="8" title="Fastest (3)">${ICONS.faster}</button>
         <span id="monthbar"><i></i></span>
       </div>
+      <div id="cam">
+        <button data-action="rotate" data-arg="-1" title="Rotate left (Q)">↺</button>
+        <button data-action="rotate" data-arg="1" title="Rotate right (E)">↻</button>
+        <button data-action="zoom" data-arg="-1" title="Zoom out">−</button>
+        <button data-action="zoom" data-arg="1" title="Zoom in">+</button>
+        <button data-action="resetCam" title="Reset view (Home)">⌂</button>
+      </div>
       <button id="objective" data-action="goals"></button>
       <aside id="alerts"></aside>
       <aside id="mapbox"><canvas id="minimap" width="280" height="220"></canvas><span class="north">▲<br>N</span>

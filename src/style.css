@@ -48,6 +48,9 @@ hr { border: 0; border-top: 1px solid #6a573f; margin: 9px 0; }
 #speed button.on { color: #7ee04f; background: #00000045; }
 #monthbar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: #0006; }
 #monthbar i { display: block; height: 100%; width: 0; background: #7ee04f; }
+#cam { position: absolute; left: 8px; bottom: 92px; display: flex; gap: 3px; padding: 3px; border-radius: 6px; }
+#cam button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 4px; background: #0004; font-size: 16px; }
+#cam button:hover { background: #ffffff22; }
 
 #objective { position: absolute; top: var(--top, 36px); left: 50%; transform: translateX(-50%); padding: 5px 16px; border-radius: 0 0 8px 8px; white-space: nowrap; max-width: 62vw; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
 #objective i { font-style: normal; color: #a8967a; margin: 0 10px; }
@@ -140,6 +143,7 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   #menu { left: 0; right: 0; transform: none; justify-content: flex-start; }
   #inspect { left: 8px; right: auto; }
   #inspect .scroll { max-height: 30vh; }
+  #cam { bottom: auto; top: calc(var(--top) + 44px); }
   .stat { padding: 3px 6px; font-size: 12px; }
 }
 @media (max-width: 600px) {
