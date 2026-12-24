@@ -3,8 +3,17 @@ import { HILL, MAP_H, MAP_W, RIVER, ROADS } from '../sim/map.js';
 
 const COLORS = { housing: '#e0b46a', farming: '#7fae36', water: '#66c4ff', commerce: '#e2563c', services: '#f4f1e8' };
 
+// Kept between calls: getContext is cheap but not free, and this runs 5x a second.
+let context = null;
+let contextCanvas = null;
+
 export function drawMinimap(canvas, state, view, mode) {
-  const g = canvas.getContext('2d');
+  if (contextCanvas !== canvas) {
+    contextCanvas = canvas;
+    context = canvas.getContext('2d');
+  }
+  const g = context;
+  if (!g) return;
   const sx = canvas.width / MAP_W;
   const sz = canvas.height / MAP_H;
   g.setTransform(sx, 0, 0, sz, 0, 0);

@@ -11,6 +11,12 @@ const CLOTH = ['#c0392b', '#2e6fb5', '#e3a21f', '#2f8a4c', '#8e3f8a', '#d96a2b',
 // A full day lasts this many seconds at normal speed.
 export const DAY_SECONDS = 48;
 
+// Segment lengths of each road, so traffic does not rebuild them every frame.
+const ROAD_METRICS = ROADS.map((line) => {
+  const lengths = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
+  return { lengths, total: lengths.reduce((a, b) => a + b, 0) };
+});
+
 function person(seed, child) {
   reseed(seed * 17 + 3);
   const k = new Kit();
@@ -378,8 +384,7 @@ export class Agents {
 
     for (const t of this.traffic) {
       const line = ROADS[t.road];
-      const lengths = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
-      const total = lengths.reduce((a, b) => a + b, 0);
+      const { lengths, total } = ROAD_METRICS[t.road];
       t.t = (t.t + (t.dir * t.speed * mud * move) / total + 1) % 1;
       let left = t.t * total;
       let s = 0;

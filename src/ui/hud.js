@@ -192,22 +192,55 @@ export class HUD {
         e.target.blur();
       }
     });
+    // These lists never change; querying them five times a second did not either.
+    this.buttons = {
+      menu: [...root.querySelectorAll('#menu button')],
+      speed: [...root.querySelectorAll('#speed button')],
+      modes: [...root.querySelectorAll('.modes button')],
+    };
+    this.monthBar = root.querySelector('#monthbar i');
+    this.topDirty = true;
   }
 
   $(sel) { return this.root.querySelector(sel); }
 
   // Only touch the DOM when content changes, so clicks are never lost mid-update.
+  // Returns true when the element was actually rewritten.
   set(sel, html) {
-    if (this.cache.get(sel) === html) return;
+    if (this.cache.get(sel) === html) return false;
     this.cache.set(sel, html);
-    this.$(sel).innerHTML = html;
+    const el = this.$(sel);
+    if (!el) return false;
+    el.innerHTML = html;
+    return true;
+  }
+
+  // The top bar is re-measured only when its contents change or the window
+  // resizes; reading offsetHeight on every update forced a synchronous layout.
+  measureTop(dirty) {
+    if (!dirty && !this.topDirty) return;
+    this.topDirty = false;
+    const height = this.$('#top').offsetHeight;
+    if (height !== this.topHeight) {
+      this.topHeight = height;
+      document.documentElement.style.setProperty('--top', `${height}px`);
+    }
+  }
+
+  refreshLayout() { this.topDirty = true; }
+
+  updateTip(tip) {
+    const el = this.$('#tip');
+    if (!el) return;
+    el.hidden = !tip;
+    if (tip) this.set('#tip', tip);
   }
 
   update(state, ui) {
     const stat = (icon, value, title) => `<div class="stat" title="${title}">${ICONS[icon]}<span>${value}</span></div>`;
     const delta = state.popDelta >= 0 ? `<span class="up">(+${state.popDelta})</span>` : `<span class="down">(${state.popDelta})</span>`;
     const l = sim.labour(state);
-    this.set('#stats', [
+    const statsChanged = this.set('#stats', [
       stat('calendar', `Year ${state.year}, ${MONTHS[state.month]} (${SEASON_LABEL[state.month]})`, 'Game calendar'),
       stat('people', `${fmt(state.pop)} ${delta}`, `Population · workforce ${l.available}, ${l.demand} jobs · housing ${state.housing}`),
       stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`, `Balance · last month +MK ${fmt(state.lastIncome)} / −MK ${fmt(state.lastUpkeep)}`),
@@ -223,11 +256,7 @@ export class HUD {
     ].join(''));
 
     // The bar wraps on narrow screens; keep the panels below it.
-    const height = this.$('#top').offsetHeight;
-    if (height !== this.topHeight) {
-      this.topHeight = height;
-      document.documentElement.style.setProperty('--top', `${height}px`);
-    }
+    this.measureTop(statsChanged);
 
     const goals = sim.milestones(state).filter((m) => !m.done);
     this.set('#objective', state.won ? '<b>Victory!</b> A self-sustaining boma'
@@ -256,9 +285,9 @@ export class HUD {
       const [title, body] = PANELS[this.open](state);
       this.set('#panel', `<h3>${title}<button class="x" data-action="closePanel">✕</button></h3><div class="scroll">${body}</div>`);
     }
-    for (const el of this.root.querySelectorAll('#menu button')) el.classList.toggle('on', el.dataset.arg === this.open);
-    for (const el of this.root.querySelectorAll('#speed button')) el.classList.toggle('on', Number(el.dataset.arg) === ui.speed);
-    for (const el of this.root.querySelectorAll('.modes button')) el.classList.toggle('on', el.dataset.arg === ui.mapMode);
+    for (const el of this.buttons.menu) el.classList.toggle('on', el.dataset.arg === this.open);
+    for (const el of this.buttons.speed) el.classList.toggle('on', Number(el.dataset.arg) === ui.speed);
+    for (const el of this.buttons.modes) el.classList.toggle('on', el.dataset.arg === ui.mapMode);
 
     const info = ui.selection && inspector(state, ui.selection);
     this.$('#inspect').hidden = !info;
@@ -267,10 +296,8 @@ export class HUD {
       this.set('#inspect', `<h3>${info[0]}<button class="x" data-action="closeInspect">✕</button></h3><div class="scroll">${info[1]}</div>`);
     }
 
-    const tip = this.$('#tip');
-    tip.hidden = !ui.tip;
-    if (ui.tip) this.set('#tip', ui.tip);
-    this.$('#monthbar i').style.width = `${Math.round(ui.monthProgress * 100)}%`;
+    this.updateTip(ui.tip);
+    if (this.monthBar) this.monthBar.style.width = `${Math.round(ui.monthProgress * 100)}%`;
   }
 
   modal(html) {

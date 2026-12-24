@@ -189,9 +189,14 @@ window.addEventListener('keydown', (e) => {
   }
   draw();
 });
-window.addEventListener('resize', () => world.resize());
+window.addEventListener('resize', () => {
+  world.resize();
+  hud.refreshLayout();
+});
 
-function draw() {
+// `withHud` is false on frames where only the ghost/tip need refreshing: the
+// full HUD rebuild is throttled so placing a building stays at frame rate.
+function draw(withHud = true) {
   if (ui.placing && !BUILDINGS[ui.placing]) ui.placing = null; // stale or unknown type
   let tip = '';
   const tile = ghostTile();
@@ -208,11 +213,12 @@ function draw() {
   ui.tip = tip;
   if (ui.selection?.id && !state.buildings.some((b) => b.id === ui.selection.id)) ui.selection = null;
   world.showSelection(ui.selection?.id ? state.buildings.find((b) => b.id === ui.selection.id) : null);
-  hud.update(state, ui);
+  if (withHud) hud.update(state, ui);
+  else hud.updateTip(ui.tip);
 }
 
 function viewCorners() {
-  const r = canvas.getBoundingClientRect();
+  const r = world.viewRect ?? canvas.getBoundingClientRect();
   // groundPoint reuses one vector, so each corner is copied immediately.
   return [[0.02, 0.2], [0.98, 0.2], [0.98, 0.98], [0.02, 0.98]]
     .map(([x, y]) => {
@@ -245,10 +251,11 @@ function frame(now) {
   agents.update(dt, lively, mud);
   world.animate(dt, time, state);
   sinceHud += dt;
-  if (sinceHud > 0.2 || ui.placing) {
-    sinceHud = 0;
-    draw();
-    drawMinimap(minimap, state, viewCorners(), ui.mapMode);
+  const hudDue = sinceHud > 0.2;
+  if (hudDue) sinceHud = 0;
+  if (hudDue || ui.placing) {
+    draw(hudDue);
+    if (hudDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
   }
   requestAnimationFrame(frame);
 }
