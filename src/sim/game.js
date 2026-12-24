@@ -5,6 +5,9 @@ import {
   BUILDINGS, CROPS, ENERGY, GOODS, MONTHS, PAVE_COST, PLOUGH, TIERS, TRANSPORT,
   isAuctionOpen, isLean, isRainy,
 } from './data.js';
+import {
+  MAIZE_SEASON, active, awardSolutions, nationDefaults, nationMonth,
+} from './nation.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
 export const FERT_SUBSIDISED = 15000;
@@ -84,6 +87,15 @@ export function build(state, type, x, z) {
   return { ok: true, building: b };
 }
 
+function placeFunded(state, type) {
+  const spots = [];
+  for (let z = 0; z < MAP_H; z++) for (let x = 0; x < MAP_W; x++) spots.push([x, z]);
+  spots.sort((a, b) => Math.hypot(a[0] - 26, a[1] - 24) - Math.hypot(b[0] - 26, b[1] - 24));
+  const spot = spots.find(([x, z]) => canPlace(state, type, x, z).ok);
+  if (spot) addBuilding(state, type, spot[0], spot[1], { progress: 0 });
+  return Boolean(spot);
+}
+
 export function demolish(state, id) {
   const i = state.buildings.findIndex((b) => b.id === id);
   if (i < 0) return { ok: false, reason: 'Nothing there' };
@@ -100,6 +112,8 @@ const done = (state) => state.buildings.filter((b) => b.progress >= 1);
 export function isPlantingWindow(month) {
   return month === 10 || month === 11;
 }
+
+export const fieldBags = (state) => (active(state, 'compost') ? 4 : BAGS_PER_FIELD);
 
 export function setCrop(state, id, crop) {
   const b = state.buildings.find((v) => v.id === id && v.type === 'field');
@@ -172,9 +186,12 @@ export function storageLossRate(state) {
 
 export function salePrice(state, good) {
   let p = GOODS[good].price * state.prices[good] * TRANSPORT[state.transport].bonus;
+  const cooperative = active(state, 'cooperative');
+  if (good === 'maize') p *= MAIZE_SEASON[state.month];
+  if (cooperative) p *= 1.1;
   if (countDone(state, 'market')) p *= 1.08;
   if ((good === 'tobacco' || good === 'cotton') && countDone(state, 'auction')) p *= 1.15;
-  if (good === 'tobacco' && !isAuctionOpen(state.month)) p *= 0.6; // private vendors lowball
+  if (good === 'tobacco' && !isAuctionOpen(state.month)) p *= cooperative ? 0.85 : 0.6; // vendors lowball lone sellers
   if (isRainy(state.month)) p *= 0.85 + 0.15 * TRANSPORT[state.transport].mud;
   if (state.paved) p *= 1.08;
   return p;
@@ -194,7 +211,13 @@ export function sell(state, good, kg) {
 }
 
 export function maizeBuyPrice(state) {
-  return Math.round(GOODS.maize.price * state.prices.maize * (isLean(state.month) ? 1.6 : 1.15));
+  return Math.round(GOODS.maize.price * state.prices.maize * MAIZE_SEASON[state.month] * 1.15);
+}
+
+export function adjust(state, { good, kg = 0, money = 0 }) {
+  if (good) state.stock[good] = Math.max(0, state.stock[good] + kg);
+  state.money += money;
+  refresh(state);
 }
 
 export function buyMaize(state, kg) {
@@ -210,7 +233,7 @@ export function buyMaize(state, kg) {
 
 export function fertiliserPrice(state, subsidised) {
   if (subsidised) return FERT_SUBSIDISED;
-  return Math.round(FERT_COMMERCIAL * (countDone(state, 'depot') ? 0.85 : 1));
+  return Math.round(FERT_COMMERCIAL * state.costIndex * (countDone(state, 'depot') ? 0.85 : 1));
 }
 
 export function buyFertiliser(state, bags, subsidised) {
@@ -224,8 +247,10 @@ export function buyFertiliser(state, bags, subsidised) {
   return { ok: true };
 }
 
+export const fuelPrice = (state) => Math.round(FUEL_PRICE * state.costIndex * (state.forexShort ? 1.6 : 1));
+
 export function buyFuel(state, litres) {
-  const cost = litres * FUEL_PRICE;
+  const cost = litres * fuelPrice(state);
   if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
   state.money -= cost;
   state.fuel += litres;
@@ -238,8 +263,8 @@ export function setGanyu(state, delta) {
   return { ok: true };
 }
 
-export const loanLimit = (state) => (countDone(state, 'hall') ? 1.5 : 1) * (state.microfinance ? 3000000 : 900000);
-export const interestRate = (state) => (state.microfinance ? 0.025 : 0.05);
+export const loanLimit = (state) => (countDone(state, 'hall') ? 1.5 : 1) * (active(state, 'savings') ? 1.5 : 1) * (state.microfinance ? 3000000 : 900000);
+export const interestRate = (state) => (state.microfinance ? 0.025 : active(state, 'savings') ? 0.035 : 0.05);
 
 export function takeLoan(state, amount) {
   if (state.debt + amount > loanLimit(state)) return { ok: false, reason: 'The savings pool cannot lend that much' };
@@ -348,8 +373,9 @@ function farm(state, ratio) {
     f.months += 1;
     f.care += ratio;
     f.growth = Math.min(1, f.growth + 0.2);
-    if (f.fertilise && !f.fertilised && state.fertiliser >= BAGS_PER_FIELD && f.months <= 3) {
-      state.fertiliser -= BAGS_PER_FIELD;
+    const bags = fieldBags(state);
+    if (f.fertilise && !f.fertilised && state.fertiliser >= bags && f.months <= 3) {
+      state.fertiliser -= bags;
       f.fertilised = true;
     }
     const harvestNow = f.offSeason ? m === 8 : m === crop.harvest;
@@ -357,7 +383,11 @@ function farm(state, ratio) {
     const soil = 0.45 + state.soil / 125;
     let kg = crop.yield * soil * (f.care / f.months) * PLOUGH[state.plough].yield;
     kg *= f.fertilised ? 1.3 : 0.85;
-    if (state.drought && !crop.hardy && !state.irrigation) kg *= 0.65;
+    if (state.drought && !crop.hardy && !state.irrigation) {
+      kg *= 0.65 + (active(state, 'droughtSeed') ? 0.15 : 0) + (active(state, 'conservation') ? 0.1 : 0);
+    }
+    if (active(state, 'extension')) kg *= 1.07;
+    if (active(state, 'agroforestry')) kg *= 1.1;
     if (state.armyworm && f.crop === 'maize') kg *= 0.6;
     if (f.offSeason) kg *= 0.5;
     kg = Math.round(kg * Math.min(1, f.months / 4));
@@ -405,6 +435,7 @@ function economy(state, ratio) {
     const d = BUILDINGS[b.type];
     upkeep += d.upkeep || 0;
     let earn = (d.income || 0) * ratio * (0.6 + state.happiness / 250);
+    if (active(state, 'training')) earn *= 1.12;
     b.profit = 0;
     if (b.type === 'chigayo') {
       if (state.power) earn *= 1.25;
@@ -444,7 +475,7 @@ function economy(state, ratio) {
 
 function environment(state) {
   const woodlots = countDone(state, 'woodlot');
-  state.forest = clamp(state.forest - (state.pop / 9000) * ENERGY[state.energy].wood * (state.power ? 0.7 : 1) + woodlots * 0.5 + 0.08);
+  state.forest = clamp(state.forest - (state.pop / 9000) * ENERGY[state.energy].wood * (state.power ? 0.7 : 1) * (active(state, 'cookstoves') ? 0.55 : 1) + woodlots * 0.5 + 0.08);
   if (state.forest < 30 && isRainy(state.month)) state.soil = clamp(state.soil - 0.6, 15, 100);
 }
 
@@ -521,6 +552,7 @@ export function advanceMonth(state) {
   construct(state);
   refresh(state);
   events(state);
+  nationMonth(state, { rand, log, findSite: placeFunded });
   const { ratio } = labour(state);
   farm(state, ratio);
   feed(state);
@@ -531,6 +563,7 @@ export function advanceMonth(state) {
   demographics(state);
   refresh(state);
   checkProgress(state);
+  awardSolutions(state, log);
   log(state, `${MONTHS[state.month]}: income MK ${fmt(state.lastIncome)}, costs MK ${fmt(state.lastUpkeep)}`, 'quiet', 'money');
   return state;
 }
@@ -545,7 +578,7 @@ function baseState(seed) {
     prices: { maize: 1, tobacco: 1, groundnuts: 1, soya: 1, cotton: 1, sunflower: 1, chambo: 1 },
     soil: 74, forest: 80, hunger: 0, ganyu: 0, drive: 0, drought: false, armyworm: false,
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
-    harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], log: [],
+    harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], log: [], ...nationDefaults(),
   };
 }
 
@@ -568,6 +601,11 @@ const TRADING_CENTRE = [
   ['stalls', 29, 23], ['chigayo', 28, 34], ['kiln', 40, 14], ['clinic', 36, 14],
   ['school', 39, 30], ['woodlot', 45, 34],
 ];
+
+// Older saves lack newer fields.
+export function upgradeSave(data) {
+  return { ...nationDefaults(), ...data };
+}
 
 export function createGame(scenario = 'centre', seed = 265) {
   const state = baseState(seed);

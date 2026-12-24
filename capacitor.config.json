@@ -1,0 +1,9 @@
+{
+  "appId": "mw.mmudzi.game",
+  "appName": "M'mudzi",
+  "webDir": "dist",
+  "backgroundColor": "#2b2118",
+  "plugins": {
+    "SystemBars": { "hidden": true, "insetsHandling": "css" }
+  }
+}

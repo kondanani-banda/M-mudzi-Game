@@ -144,3 +144,70 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   #alerts { top: calc(var(--top) + 110px); }
   #mapbox { top: calc(var(--top) + 110px); }
 }
+
+/* Country panels and multiplayer */
+.item { border: 1px solid #7a6446; border-radius: 6px; padding: 7px 9px; margin: 6px 0; background: #0004; }
+.item.met { border-color: #6abf45; }
+.item p { font-size: 12.5px; }
+.item em { color: #ffd580; font-style: normal; }
+.box h4 { margin: 8px 0 4px; color: #ffd580; }
+.chain { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.chain span { background: #0005; border: 1px solid #7a6446; border-radius: 4px; padding: 2px 6px; font-size: 12px; }
+.chain span:not(:last-child)::after { content: ' →'; color: #ffd580; }
+.steps { padding-left: 20px; }
+input, textarea { display: block; width: 100%; font: inherit; background: #221a12; color: inherit; border: 1px solid #8a7252; border-radius: 4px; padding: 6px; user-select: text; }
+.code { font: bold 34px/1.2 monospace; letter-spacing: 6px; text-align: center; color: #ffd580; user-select: text; }
+.news { border-top: 1px solid #6a573f; margin-top: 8px; font-size: 12px; color: #d5c9b1; }
+.greet .act { font-size: 12px; padding: 3px 7px; }
+.buttons.column { flex-direction: column; }
+.dialog .buttons.column .act { margin: 0; width: 100%; }
+.lesson { text-align: left; font-size: 15px; line-height: 1.5; margin: 10px 0; }
+a { color: #8fc8ff; }
+#visit { position: absolute; top: calc(var(--top, 36px) + 60px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; background: #24405aee; border: 1px solid #8fc8ff; border-radius: 8px; padding: 6px 12px; z-index: 5; max-width: 96vw; }
+#confirm { position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); background: #3f7d2c; border: 2px solid #b8f59a; border-radius: 22px; padding: 10px 26px; font-weight: bold; font-size: 16px; z-index: 6; }
+#visit[hidden], #confirm[hidden] { display: none; }
+#panel .scroll { max-height: min(62vh, 500px); }
+
+@media (max-width: 1500px) and (min-width: 1001px) {
+  #menu { padding: 3px 2px 2px; }
+  .group { padding: 0 3px; }
+  #menu button { min-width: 0; padding: 3px; font-size: 10px; }
+  #menu button svg { width: 26px; height: 26px; }
+  #menu button small { font-size: 8px; }
+}
+
+/* Phones held sideways */
+@media (max-height: 560px) {
+  #top { min-height: 28px; }
+  #stats { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .stat { padding: 3px 7px; font-size: 12px; }
+  .corner button { padding: 4px; }
+  #speed button { padding: 5px 8px; }
+  #objective { top: var(--top); left: 160px; transform: none; max-width: calc(100vw - 300px); font-size: 11px; padding: 3px 8px; white-space: nowrap; width: auto; }
+  #objective small { display: none; }
+  #mapbox { width: 100px; top: calc(var(--top) + 4px); right: 4px; }
+  .modes, .north { display: none; }
+  #alerts { top: calc(var(--top) + 40px); gap: 3px; max-height: calc(100vh - var(--top) - 110px); overflow: hidden; }
+  .alert { padding: 3px 7px; }
+  .alert span { display: none; }
+  .alert.bad span { display: inline; font-size: 11px; }
+  #menu { left: 0; right: 0; transform: none; justify-content: flex-start; padding: 0 4px; border-radius: 0; scrollbar-width: none; }
+  .group h4 { display: none; }
+  .group { padding: 0 2px; }
+  .group:last-child { order: -1; }
+  #menu button { min-width: 52px; font-size: 9px; padding: 3px 2px; }
+  #menu button svg { width: 24px; height: 24px; }
+  #menu button small { display: none; }
+  #panel { top: 30px; bottom: 52px; width: min(440px, 70vw); z-index: 7; display: flex; flex-direction: column; }
+  #panel[hidden] { display: none; }
+  #panel .scroll { max-height: none; flex: 1; min-height: 0; }
+  #inspect { right: 4px; left: auto; bottom: 54px; width: 210px; font-size: 12px; }
+  #inspect .scroll { max-height: calc(100vh - 200px); min-height: 0; }
+  #tip { bottom: 58px; font-size: 12px; white-space: normal; width: max-content; max-width: 80vw; }
+  #confirm { bottom: 100px; }
+  .dialog { padding: 10px 14px; }
+  .dialog h1 { font-size: 28px; }
+  .dialog .sub { margin-bottom: 6px; }
+  .dialog .card { min-height: 0; }
+  .cards, .starts { grid-template-columns: 1fr 1fr; }
+}
