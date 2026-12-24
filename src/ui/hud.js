@@ -126,7 +126,10 @@ const PANELS = {
     const l = sim.labour(s);
     return ['Community & Ganyu Labour', `<div class="row"><span>Workforce</span><b>${l.available} (need ${l.demand})</b></div>
       <div class="row"><span>Ganyu gangs</span><b>${s.ganyu > 0 ? `${s.ganyu} hired` : s.ganyu < 0 ? `${-s.ganyu} working away` : 'none'}</b></div>
-      <div class="buttons">${btn('ganyu', 'Hire 40 (MK 90k/mo)', { arg: 1, off: s.ganyu >= 5 })}${btn('ganyu', 'Send 40 out (+MK 75k/mo)', { arg: -1, off: s.ganyu <= -3 })}</div><hr>
+      <div class="buttons">${btn('ganyu', 'Hire 40 (MK 90k/mo)', { arg: 1, off: s.ganyu >= 5 })}${btn('ganyu', 'Send 40 out (+MK 75k/mo)', { arg: -1, off: s.ganyu <= -3 })}</div>
+      <p class="dim">Remittances from workers away: MK ${fmt(s.remittances || 0)}/mo · ${s.emigration ? `${fmt(s.emigration)} total emigrants` : 'no one has left yet'}.</p><hr>
+      <h4>Village households</h4><div class="scroll" style="max-height:150px">${(s.families || []).slice(0, 12).map((f) =>
+        `<div class="row"><span>${esc(f.surname)} (${f.members})</span><b>${esc(f.occupation)} · <span class="${f.welfare === 'Well off' ? 'up' : f.welfare === 'Struggling' ? 'down' : 'warn'}">${esc(f.welfare)}</span></b></div>`).join('')}</div><hr>
       ${btn('drive', 'Health & immunisation drive — MK 150,000', { off: s.drive > 0 })}<hr>${upgradeRow(s, 'plough', PLOUGH, 'plough')}`];
   },
   irrigation: (s) => ['Irrigation (Ulimi wothirira)', `<p>Treadle pumps and canals give every field a second, dry-season <i>dimba</i> harvest in September and shield crops from dry spells.</p>
@@ -218,7 +221,11 @@ for (const cat of Object.keys(CATEGORIES)) {
 function inspector(state, selection) {
   if (selection.villager) {
     const v = selection.villager;
+    const f = v.family;
     return [v.name, `<div class="row"><span>Age</span><b>${v.age}</b></div><div class="row"><span>Doing</span><b>${v.activity}</b></div>
+      ${f ? `<div class="row"><span>Household</span><b>${esc(f.surname)} family (${f.members})</b></div>
+      <div class="row"><span>Livelihood</span><b>${esc(f.occupation)}</b></div>
+      <div class="row"><span>Welfare</span><b>${esc(f.welfare)}</b></div>` : ''}
       <div class="row"><span>Mood</span><b>${state.happiness >= 70 ? 'Content' : state.happiness >= 50 ? 'Getting by' : 'Struggling'}</b></div>`];
   }
   const b = state.buildings.find((x) => x.id === selection.id);
@@ -446,7 +453,7 @@ export class HUD {
   showLedger(state) {
     const rows = state.history;
     const charts = [
-      ['Population', [['Residents', '#8fdc5a', (r) => r.pop], ['Housing', '#e8b84b', () => state.housing]]],
+      ['Population', [['Residents', '#8fdc5a', (r) => r.pop], ['Housing', '#e8b84b', () => state.housing], ['Net migration', '#66c4ff', (r) => r.migration || 0]]],
       ['Grain & Stores', [['Maize kg', '#f0c53a', (r) => r.maize], ['Capacity kg', '#9ab8c8', (r) => r.storage]]],
       ['Money', [['Balance MK', '#e9b93f', (r) => r.money], ['Debt MK', '#ff7a66', (r) => r.debt]]],
       ['Land & People', [['Soil %', '#8bc34a', (r) => r.soil], ['Forest %', '#5da0d0', (r) => r.forest], ['Health %', '#e0574a', (r) => r.health]]],

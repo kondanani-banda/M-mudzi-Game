@@ -1,11 +1,11 @@
 // Villagers with daily routines, livestock and road traffic.
 import * as THREE from 'three';
-import { BUILDINGS } from '../sim/data.js';
+import { BUILDINGS, SURNAMES } from '../sim/data.js';
 import { MAP_H, MAP_W, ROADS, T, terrainAt } from '../sim/map.js';
 import { Kit, reseed, rnd } from './kit.js';
 
 const FIRST = ['Chikondi', 'Thokozani', 'Mphatso', 'Tadala', 'Kondwani', 'Yamikani', 'Chimwemwe', 'Takondwa', 'Limbani', 'Alinafe', 'Dalitso', 'Temwa', 'Pemphero', 'Zikomo', 'Mayamiko', 'Lusayo'];
-const LAST = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe', 'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo'];
+const LAST = SURNAMES;
 const CLOTH = ['#c0392b', '#2e6fb5', '#e3a21f', '#2f8a4c', '#8e3f8a', '#d96a2b', '#1f8a8a', '#e8dfc8', '#31456e'];
 
 // A full day lasts this many seconds at normal speed.
@@ -180,6 +180,7 @@ export class Agents {
     if (key === this.key) return;
     this.key = key;
     reseed((state.seed || 265) + 77);
+    this.families = state.families || [];
     const ready = state.buildings.filter((b) => b.progress >= 1);
     const of = (...types) => ready.filter((b) => types.includes(b.type));
     this.places = {
@@ -241,9 +242,11 @@ export class Agents {
     mesh.position.set(pos[0], 0, pos[1]);
     mesh.userData.villager = i;
     this.group.add(mesh);
+    const family = this.families[i % Math.max(1, this.families.length)] || null;
     this.villagers.push({
       mesh, child, home, pos, path: [], wait: rnd() * 3, step: 0,
-      name: `${FIRST[(i * 7) % FIRST.length]} ${LAST[(i * 5) % LAST.length]}`,
+      name: `${FIRST[(i * 7) % FIRST.length]} ${family?.surname || LAST[(i * 5) % LAST.length]}`,
+      family,
       age: child ? 6 + (i % 9) : 18 + ((i * 13) % 45),
       activity: 'At home', speed: 1.1 + rnd() * 0.5,
     });

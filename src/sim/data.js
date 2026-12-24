@@ -160,6 +160,9 @@ export const TIERS = [
 
 export const PAVE_COST = 9000000;
 
+export const SURNAMES = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe',
+  'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo', 'Chikwawa', 'Nkhoma', 'Soko', 'Mchengautu'];
+
 export const ROAD_DEFS = {
   road: { name: 'Feeder Road', w: 1, h: 1, cost: 45000,
     desc: 'Dirt track linking farms and compounds to the main road. Improves farm-gate prices and travel.' },

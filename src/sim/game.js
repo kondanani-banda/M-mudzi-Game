@@ -3,7 +3,7 @@
 
 import {
   BUILDINGS, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS,
-  TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
+  SURNAMES, TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
@@ -768,6 +768,7 @@ function economy(state, ratio) {
   }
   if (state.ganyu > 0) upkeep += state.ganyu * 90000;
   else income += -state.ganyu * 75000;
+  state.remittances = state.ganyu < 0 ? -state.ganyu * 75000 : 0;
   const interest = Math.round(state.debt * interestRate(state));
   state.debt += interest;
   state.money += income - upkeep;
@@ -855,6 +856,62 @@ function events(state) {
   }
 }
 
+// ---------------------------------------------------------------- Households
+
+function familyHash(seed, i) {
+  let t = Math.imul((seed || 265) ^ Math.imul(i + 1, 0x9e3779b1), 0x85ebca6b);
+  t ^= t >>> 13;
+  return (t >>> 0) / 4294967296;
+}
+
+function makeFamily(state, i) {
+  const buildings = done(state);
+  const has = (t) => buildings.some((b) => b.type === t);
+  const jobs = ['Farmer', 'Farmer', 'Ganyu worker'];
+  if (has('fishery')) jobs.push('Fisher');
+  if (has('chigayo')) jobs.push('Miller');
+  if (has('factory')) jobs.push('Factory worker');
+  if (has('market') || has('stalls') || has('golosale')) jobs.push('Trader');
+  if (has('school') || has('secondary')) jobs.push('Teacher', 'Pupil');
+  if (has('clinic') || has('hospital')) jobs.push('Nurse');
+  if (has('kraal')) jobs.push('Herder');
+  if (has('police')) jobs.push('Police officer');
+  const homes = buildings.filter((b) => ['hut', 'brickhouse', 'townblock'].includes(b.type));
+  return {
+    id: i + 1,
+    surname: SURNAMES[(Math.abs(state.seed || 265) + i * 5) % SURNAMES.length],
+    members: 1,
+    homeId: homes.length ? homes[Math.floor(familyHash(state.seed, i + 77) * homes.length)].id : null,
+    occupation: jobs[Math.floor(familyHash(state.seed, i + 31) * jobs.length)],
+    welfare: 'Getting by',
+  };
+}
+
+// Keep a sample of named households whose total membership always equals state.pop.
+export function syncFamilies(state) {
+  const pop = Math.max(1, state.pop);
+  if (!Array.isArray(state.families)) state.families = [];
+  const desired = Math.max(6, Math.min(24, Math.round(pop / 220) + 4));
+  while (state.families.length < desired) state.families.push(makeFamily(state, state.families.length));
+  if (state.families.length > desired) state.families.length = desired;
+  const sum = state.families.reduce((n, f) => n + (f.members || 0), 0);
+  if (sum <= 0) {
+    state.families.forEach((f, i) => { f.members = Math.floor(pop / desired) + (i < pop % desired ? 1 : 0); });
+  } else {
+    for (const f of state.families) f.members = Math.max(1, Math.round(f.members * pop / sum));
+    let diff = pop - state.families.reduce((n, f) => n + f.members, 0);
+    const sorted = [...state.families].sort((a, b) => b.members - a.members);
+    for (let i = 0; diff !== 0 && i < 300; i++) {
+      const f = sorted[i % sorted.length];
+      if (diff > 0) { f.members += 1; diff -= 1; }
+      else if (f.members > 1) { f.members -= 1; diff += 1; }
+    }
+  }
+  const welfare = state.hunger > 0.15 ? 'Struggling'
+    : state.happiness >= 70 && state.hunger < 0.05 ? 'Well off' : 'Getting by';
+  for (const f of state.families) f.welfare = welfare;
+}
+
 function demographics(state) {
   let delta;
   if (state.hunger > 0.15) {
@@ -866,6 +923,10 @@ function demographics(state) {
   }
   state.pop = Math.max(20, state.pop + delta);
   state.popDelta = delta;
+  state.migration = delta;
+  state.emigration += delta < 0 ? -delta : 0;
+  if (delta < -2 && rand(state) < 0.3) log(state, `${-delta} residents left for the towns in search of work`, 'warn', 'people');
+  else if (delta > 2 && rand(state) < 0.3) log(state, `${delta} newcomers arrived seeking land and work`, 'info', 'people');
 }
 
 export function advanceMonth(state) {
@@ -884,6 +945,7 @@ export function advanceMonth(state) {
   refresh(state);
   demographics(state);
   refresh(state);
+  syncFamilies(state);
   checkProgress(state);
   checkAchievements(state);
   log(state, `${MONTHS[state.month]}: income MK ${fmt(state.lastIncome)}, costs MK ${fmt(state.lastUpkeep)}`, 'quiet', 'money');
@@ -893,6 +955,7 @@ export function advanceMonth(state) {
     soil: Math.round(state.soil), forest: Math.round(state.forest), health: state.health,
     happiness: state.happiness, water: state.water, hunger: Math.round(state.hunger * 100),
     cattle: state.herd.cattle, goats: state.herd.goats, chickens: state.herd.chickens,
+    migration: state.migration,
     income: state.lastIncome, upkeep: state.lastUpkeep, tier: state.tier,
   });
   if (state.history.length > 240) state.history.shift();
@@ -911,6 +974,7 @@ function baseState(seed) {
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
     herd: { cattle: 10, goats: 24, chickens: 50 },
+    families: [], migration: 0, emigration: 0, remittances: 0,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
@@ -932,6 +996,7 @@ export function migrate(data) {
   out.roads = Array.isArray(data.roads) ? data.roads : [];
   out.bridges = Array.isArray(data.bridges) ? data.bridges : [];
   out.herd = { ...base.herd, ...(data.herd || {}) };
+  out.families = Array.isArray(data.families) ? data.families : [];
   for (const b of out.buildings) {
     if (b.type === 'field') {
       b.soil ??= base.soil;
@@ -989,6 +1054,7 @@ export function createGame(scenario = 'centre', seed = 265) {
     if (f.type === 'field') Object.assign(f, { planted: true, growth: 0.35, care: 1, months: 1, offSeason: false, soil: Math.round(state.soil) });
   }
   refresh(state);
+  syncFamilies(state);
   if (villageStart) {
     const intro = {
       village: 'Welcome, Mfumu. Start with clean water and enough food',
