@@ -23,7 +23,10 @@ const MENU = [
     ['chambo', 'fish', 'Chambo'], ['transport', 'bike', 'Kabaza<small>transport network</small>'],
   ] },
   { title: '', items: [['fisp', 'fisp', 'FISP<small>(Subsidy Program)</small>']] },
-  { title: '', items: [['community', 'community', 'Community /<br>Ganyu labor'], ['council', 'gear', 'Village<br>Council']] },
+  { title: '', items: [
+    ['community', 'community', 'Community /<br>Ganyu labor'], ['council', 'gear', 'Village<br>Council'],
+    ['livestock', 'farm', 'Livestock<br>& Herd'],
+  ] },
   { title: 'Tech & Upgrades', items: [
     ['irrigation', 'irrigation', 'Irrigation'], ['energy', 'solar', 'Solar Grid'], ['kiln', 'kiln', 'Brick Kiln'],
     ['finance', 'micro', 'Microfinance'], ['works', 'build', 'Works /<br>Bulk'],
@@ -142,6 +145,25 @@ const PANELS = {
     ${btn('loan', 'Borrow MK 900k', { arg: 900000, off: s.debt + 900000 > sim.loanLimit(s) })}
     ${btn('repay', 'Repay up to MK 300k', { arg: 300000, off: !s.debt })}${btn('repay', 'Repay all', { arg: 1e12, off: !s.debt })}</div><hr>
     ${s.microfinance ? '<p class="up">Microfinance branch open.</p>' : btn('flag', 'Open a microfinance branch — MK 1,200,000', { arg: 'microfinance', off: s.tier < 2 || s.money < 1200000 })}`],
+};
+
+PANELS.livestock = (s) => {
+  const h = s.herd;
+  const carrying = sim.herdCarrying(s);
+  const milk = Math.round((1 - Math.max(0.75, 1 - h.cattle / 200)) * 100);
+  const kraals = s.buildings.filter((b) => b.type === 'kraal' && b.progress >= 1).length;
+  const rows = [['cattle', 'Cattle (ng’ombe)'], ['goats', 'Goats (mbuzi)'], ['chickens', 'Chickens (nkhuku)']].map(([kind, label]) => {
+    const price = sim.LIVESTOCK_PRICE[kind];
+    return `<div class="row"><span>${label}</span><b>${fmt(h[kind])} head</b></div>
+      <div class="buttons">${btn('herd', `Buy 1 — MK ${fmt(price)}`, { arg: `${kind}:1`, off: !kraals || s.money < price })}
+      ${btn('herd', `Sell 5 — MK ${fmt(5 * Math.round(price * 0.75))}`, { arg: `${kind}:-5`, off: h[kind] < 5 })}
+      ${btn('herd', 'Sell all', { arg: `${kind}:${-h[kind]}`, off: !h[kind] })}</div>`;
+  }).join('');
+  return ['Livestock & Kraal', `<div class="row"><span>Kraals</span><b>${kraals}</b></div>
+    <div class="row"><span>Grazing capacity</span><b>${fmt(carrying)} head</b></div>
+    <div class="row"><span>Milk grain offset</span><b class="up">−${milk}% food need</b></div>
+    <p class="dim">Manure from each kraal adds +0.35 soil fertility to every field each month. Herds breed when grazing is good and thin during drought or hunger; selling animals in a dry spell is a time-honoured safety net.</p>
+    <hr>${rows}<hr>${buildCard(s, 'kraal')}`];
 };
 
 PANELS.roads = (s) => {
@@ -361,6 +383,9 @@ export class HUD {
     if (l.ratio < 0.8) add('community', 'Labour shortage', 'warn', 'open', 'community');
     if (state.water < 60) add('water', 'Clean water is scarce', 'warn', 'open', 'water');
     if (state.drought) add('fire', 'Dry spell hurting crops', 'bad', 'open', 'irrigation');
+    if (state.forest < 35 && !isRainy(state.month) && (state.herd.cattle + state.herd.goats) > 0) {
+      add('farm', 'Livestock need fodder', 'warn', 'open', 'livestock');
+    }
     this.set('#alerts', alerts.slice(0, 6).join(''));
 
     const panel = this.$('#panel');
@@ -425,6 +450,7 @@ export class HUD {
       ['Grain & Stores', [['Maize kg', '#f0c53a', (r) => r.maize], ['Capacity kg', '#9ab8c8', (r) => r.storage]]],
       ['Money', [['Balance MK', '#e9b93f', (r) => r.money], ['Debt MK', '#ff7a66', (r) => r.debt]]],
       ['Land & People', [['Soil %', '#8bc34a', (r) => r.soil], ['Forest %', '#5da0d0', (r) => r.forest], ['Health %', '#e0574a', (r) => r.health]]],
+      ['Livestock', [['Cattle', '#e3a84a', (r) => r.cattle || 0], ['Goats', '#d8cdb4', (r) => r.goats || 0], ['Chickens', '#f4f1e8', (r) => r.chickens || 0]]],
     ].map(([title, series]) => `<h4>${title}</h4>${chart(rows, series.map(([label, color, value]) => ({ label, color, value })))}`).join('');
 
     const years = new Map();

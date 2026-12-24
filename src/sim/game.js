@@ -13,6 +13,7 @@ export const BAGS_PER_FIELD = 6;
 export const FUEL_PRICE = 2500;
 export const MILL_FUEL = 60;
 export const GANYU_GANG = 40;
+export const LIVESTOCK_PRICE = { cattle: 180000, goats: 45000, chickens: 12000 };
 export const SAVE_VERSION = 2;
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
@@ -249,6 +250,69 @@ export function repair(state, id) {
   return { ok: true };
 }
 
+// ---------------------------------------------------------------- Livestock
+
+export const herdCarrying = (state) => countDone(state, 'kraal') * (70 + state.forest * 0.7) + 30;
+
+export function tradeLivestock(state, kind, delta) {
+  const h = state.herd;
+  const price = LIVESTOCK_PRICE[kind];
+  if (!h || !price || !Number.isInteger(delta) || delta === 0) return { ok: false, reason: 'Unknown livestock order' };
+  if (delta > 0) {
+    if (!countDone(state, 'kraal')) return { ok: false, reason: 'Build a Livestock Kraal first' };
+    const cost = delta * price;
+    if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
+    if (h[kind] + delta > herdCarrying(state)) return { ok: false, reason: 'Not enough grazing land' };
+    state.money -= cost;
+    h[kind] += delta;
+    log(state, `Bought ${delta} ${kind} for MK ${fmt(cost)}`, 'good', 'farm');
+  } else {
+    const n = Math.min(-delta, h[kind]);
+    if (n <= 0) return { ok: false, reason: `No ${kind} to sell` };
+    h[kind] -= n;
+    const income = n * Math.round(price * 0.75);
+    state.money += income;
+    log(state, `Destocked ${n} ${kind} for MK ${fmt(income)}`, 'good', 'money');
+  }
+  return { ok: true };
+}
+
+function livestock(state) {
+  const kraals = countDone(state, 'kraal');
+  const h = state.herd;
+  if (!kraals) {
+    h.cattle = Math.floor(h.cattle * 0.9);
+    h.goats = Math.floor(h.goats * 0.9);
+    h.chickens = Math.floor(h.chickens * 0.85);
+    return;
+  }
+  const grazing = state.forest >= 40 || isRainy(state.month);
+  if (!grazing && !state.drought) {
+    const fodder = Math.round(h.cattle * 18 + h.goats * 6);
+    const eaten = Math.min(state.stock.maize, fodder);
+    state.stock.maize -= eaten;
+    if (eaten < fodder * 0.6) log(state, 'Livestock short of fodder — herds are thinning', 'warn', 'farm');
+  }
+  const carrying = herdCarrying(state);
+  const total = h.cattle + h.goats + h.chickens;
+  if (!state.drought && state.hunger < 0.1 && (grazing || state.stock.maize > state.pop * 2)) {
+    if (total < carrying) {
+      h.cattle = Math.min(Math.round(carrying * 0.2), Math.round(h.cattle * 1.035 + 0.2));
+      h.goats = Math.min(Math.round(carrying * 0.4), Math.round(h.goats * 1.06 + 0.3));
+      h.chickens = Math.min(Math.round(carrying * 0.5), Math.round(h.chickens * 1.12 + 0.6));
+    }
+  } else if (state.drought || state.hunger > 0.15) {
+    h.cattle = Math.floor(h.cattle * 0.96);
+    h.goats = Math.floor(h.goats * 0.94);
+    h.chickens = Math.floor(h.chickens * 0.9);
+  }
+  if (isRainy(state.month) && state.health < 65 && rand(state) < 0.04) {
+    h.goats = Math.round(h.goats * 0.85);
+    h.cattle = Math.round(h.cattle * 0.9);
+    log(state, 'Livestock disease: goats and cattle lost', 'bad', 'farm');
+  }
+}
+
 // ---------------------------------------------------------------- Bulk orders
 
 export function repairAll(state) {
@@ -462,6 +526,7 @@ function upgrade(state, key, list) {
   if (!next) return { ok: false, reason: 'Already at the best level' };
   if (next.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${next.tier}` };
   if (next.needs && !countDone(state, next.needs)) return { ok: false, reason: `Requires a ${BUILDINGS[next.needs].name}` };
+  if (next.needs === 'kraal' && (state.herd?.cattle || 0) < 4) return { ok: false, reason: 'Needs at least 4 cattle for an oxen plough' };
   if (state.money < next.cost) return { ok: false, reason: 'Not enough kwacha' };
   state.money -= next.cost;
   state[key] += 1;
@@ -630,6 +695,7 @@ function farm(state, ratio) {
     const stored = addStock(state, crop.store, Math.round(kg * (crop.feeds ?? 1)));
     state.harvested += stored;
     let soilChange = crop.legume ? 2.0 : -1.6 * (crop.drains || 1);
+    soilChange += countDone(state, 'kraal') * 0.35; // kraal manure
     if (f.fertilised) soilChange += 0.8;
     if (f.rotationBonus) soilChange += 0.4;
     f.soil = clamp(f.soil + soilChange, 15, 100);
@@ -646,7 +712,7 @@ function farm(state, ratio) {
 
 function feed(state) {
   const perHead = isLean(state.month) ? 3 : 2; // net draw on community stores
-  let need = state.pop * perHead;
+  let need = state.pop * perHead * Math.max(0.75, 1 - (state.herd?.cattle || 0) / 200); // milk offsets grain
   if (!countDone(state, 'chigayo')) need *= 1.08; // pounding in the mtondo wastes grain
   const eaten = Math.min(need, state.stock.maize);
   state.stock.maize -= eaten;
@@ -674,6 +740,10 @@ function economy(state, ratio) {
     upkeep += d.upkeep || 0;
     let earn = (d.income || 0) * ratio * (0.6 + state.happiness / 250);
     b.profit = 0;
+    if (b.type === 'kraal') {
+      const h = state.herd;
+      earn *= Math.max(0.25, Math.min(2.5, (h.cattle / 10) * 0.5 + (h.goats / 24) * 0.3 + (h.chickens / 50) * 0.2));
+    }
     if (b.type === 'chigayo') {
       if (state.power) earn *= 1.25;
       else if (state.fuel >= MILL_FUEL) state.fuel -= MILL_FUEL;
@@ -807,6 +877,7 @@ export function advanceMonth(state) {
   const { ratio } = labour(state);
   farm(state, ratio);
   feed(state);
+  livestock(state);
   economy(state, ratio);
   environment(state);
   if (state.drive > 0) state.drive -= 1;
@@ -821,6 +892,7 @@ export function advanceMonth(state) {
     debt: Math.round(state.debt), maize: Math.round(state.stock.maize), storage: Math.round(state.storage),
     soil: Math.round(state.soil), forest: Math.round(state.forest), health: state.health,
     happiness: state.happiness, water: state.water, hunger: Math.round(state.hunger * 100),
+    cattle: state.herd.cattle, goats: state.herd.goats, chickens: state.herd.chickens,
     income: state.lastIncome, upkeep: state.lastUpkeep, tier: state.tier,
   });
   if (state.history.length > 240) state.history.shift();
@@ -838,6 +910,7 @@ function baseState(seed) {
     soil: 74, forest: 80, hunger: 0, ganyu: 0, drive: 0, drought: false, armyworm: false,
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
+    herd: { cattle: 10, goats: 24, chickens: 50 },
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
@@ -858,6 +931,7 @@ export function migrate(data) {
   out.achievements = Array.isArray(data.achievements) ? data.achievements : [];
   out.roads = Array.isArray(data.roads) ? data.roads : [];
   out.bridges = Array.isArray(data.bridges) ? data.bridges : [];
+  out.herd = { ...base.herd, ...(data.herd || {}) };
   for (const b of out.buildings) {
     if (b.type === 'field') {
       b.soil ??= base.soil;
@@ -901,6 +975,7 @@ export function createGame(scenario = 'centre', seed = 265) {
       vouchers: 30, fuel: 40, soil: 68, forest: 61, transport: 2,
     });
     Object.assign(state.stock, { maize: 12400, tobacco: 1800, groundnuts: 900, chambo: 150 });
+    Object.assign(state.herd, { cattle: 18, goats: 40, chickens: 90 });
     addBuilding(state, 'hall', 45, 29, { progress: 0.45 });
   }
   if (scenario === 'drought') {

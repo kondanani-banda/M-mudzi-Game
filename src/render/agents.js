@@ -77,7 +77,14 @@ function vehicle(kind) {
 function animal(kind, seed) {
   reseed(seed * 41);
   const k = new Kit();
-  if (kind === 'goat') {
+  if (kind === 'cow') {
+    const c = ['#8a5a32', '#e6dfd0', '#3b2b20'][seed % 3];
+    k.box(0, 0.24, 0, 0.48, 0.26, 0.2, c);
+    k.box(0.28, 0.32, 0, 0.15, 0.15, 0.13, c);
+    for (const x of [-0.17, 0.17]) for (const z of [-0.07, 0.07]) k.box(x, 0, z, 0.036, 0.14, 0.036, c);
+    k.rod([0.34, 0.37, -0.05], [0.4, 0.44, -0.1], 0.018, '#d8cdb4');
+    k.rod([0.34, 0.37, 0.05], [0.4, 0.44, 0.1], 0.018, '#d8cdb4');
+  } else if (kind === 'goat') {
     const c = ['#d8cbb4', '#4a3222', '#94704e'][seed % 3];
     k.box(0, 0.12, 0, 0.27, 0.14, 0.12, c);
     k.box(0.16, 0.22, 0, 0.1, 0.11, 0.08, c);
@@ -168,7 +175,8 @@ export class Agents {
 
   sync(state) {
     this.roads = new Set([...(state.roads || []), ...(state.bridges || [])].map(([x, z]) => z * MAP_W + x));
-    const key = `${state.buildings.map((b) => `${b.id}:${b.type}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}`;
+    const h = state.herd || { cattle: 10, goats: 24, chickens: 50 };
+    const key = `${state.buildings.map((b) => `${b.id}:${b.type}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}|${Math.round(h.cattle / 3)}:${Math.round(h.goats / 6)}`;
     if (key === this.key) return;
     this.key = key;
     reseed((state.seed || 265) + 77);
@@ -208,10 +216,14 @@ export class Agents {
 
     for (const a of this.animals) this.group.remove(a.mesh);
     this.animals = [];
-    const yards = of('hut', 'kraal', 'crib');
-    for (let i = 0; i < Math.min(44, yards.length * 3); i++) {
+    const yards = of('kraal', 'hut', 'crib');
+    const total = Math.max(1, h.cattle + h.goats + h.chickens);
+    const shown = Math.min(48, Math.round(total / 3));
+    const cattleShare = Math.round(shown * h.cattle / total);
+    const goatShare = Math.round(shown * h.goats / total);
+    for (let i = 0; i < shown && yards.length; i++) {
       const home = yards[i % yards.length];
-      const kind = home.type === 'kraal' || i % 5 === 0 ? 'goat' : 'chicken';
+      const kind = i < cattleShare ? 'cow' : i < cattleShare + goatShare ? 'goat' : 'chicken';
       const mesh = animal(kind, i);
       const [x, z] = this.spot(home);
       mesh.position.set(x, 0, z);

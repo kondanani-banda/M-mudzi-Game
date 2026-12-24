@@ -142,6 +142,7 @@ function action(name, arg) {
     case 'buyMaize': attempt(sim.buyMaize(state, Number(arg))); break;
     case 'fert': attempt(sim.buyFertiliser(state, Number(a), b === '1')); break;
     case 'fuel': attempt(sim.buyFuel(state, Number(arg))); break;
+    case 'herd': attempt(sim.tradeLivestock(state, a, Number(b))); break;
     case 'ganyu': attempt(sim.setGanyu(state, Number(arg))); break;
     case 'drive': attempt(sim.healthDrive(state)); break;
     case 'spray': attempt(sim.sprayArmyworm(state)); break;
