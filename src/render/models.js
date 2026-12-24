@@ -447,7 +447,7 @@ function cropPlant(crop) {
   const leaves = (y, len, color, n, tilt = 0.55) => {
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + y * 5;
-      k.add(new THREE.BoxGeometry(len, 0.012, len * 0.28), color, Math.cos(a) * len * 0.4, y, Math.sin(a) * len * 0.4, 0, -a, tilt * 0.6);
+      k.add(new THREE.PlaneGeometry(len, len * 0.28).rotateX(-Math.PI / 2), color, Math.cos(a) * len * 0.4, y, Math.sin(a) * len * 0.4, 0, -a, tilt * 0.6);
     }
   };
   if (crop === 'maize') {
@@ -484,7 +484,7 @@ export function fieldPositions(def) {
   const out = [];
   const d = def.h - 0.3;
   for (let z = -d / 2 + 0.25; z < d / 2; z += 0.55) {
-    for (let x = -def.w / 2 + 0.45; x < def.w / 2 - 0.3; x += 0.42) out.push([x, z]);
+    for (let x = -def.w / 2 + 0.45; x < def.w / 2 - 0.3; x += 0.5) out.push([x, z]);
   }
   return out;
 }
@@ -492,7 +492,6 @@ export function fieldPositions(def) {
 export function cropMesh(crop, def, material) {
   const spots = fieldPositions(def);
   const mesh = new THREE.InstancedMesh(cropPlant(crop), material, spots.length);
-  mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.userData.spots = spots;
   return mesh;

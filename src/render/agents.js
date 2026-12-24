@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { BUILDINGS } from '../sim/data.js';
 import { MAP_H, MAP_W, ROADS, T, terrainAt } from '../sim/map.js';
-import { Kit, reseed, rnd } from './kit.js';
+import { Kit, MATERIAL, reseed, rnd } from './kit.js';
 
 const FIRST = ['Chikondi', 'Thokozani', 'Mphatso', 'Tadala', 'Kondwani', 'Yamikani', 'Chimwemwe', 'Takondwa', 'Limbani', 'Alinafe', 'Dalitso', 'Temwa', 'Pemphero', 'Zikomo', 'Mayamiko', 'Lusayo'];
 const LAST = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe', 'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo'];
@@ -25,9 +25,7 @@ function person(seed, child) {
   for (const x of [-0.105, 0.105]) k.box(x, 0.28, 0, 0.035, 0.2, 0.045, skin);
   const load = rnd();
   if (!child && load < 0.16) k.cyl(0, 0.66, 0, 0.09, 0.07, 0.14, '#e2b21c', 8);
-  const mesh = k.mesh();
-  mesh.scale.setScalar(child ? 0.9 : 1.3);
-  return mesh;
+  return k.geometry();
 }
 
 function vehicle(kind) {
@@ -71,7 +69,7 @@ function vehicle(kind) {
     for (let i = 0; i < 5; i++) k.ball(-0.52 + (i % 3) * 0.22, 0.44 + (i > 2 ? 0.15 : 0), 0, 0.15, '#ded3b4', 0.8, 1);
     k.rod([0.05, 0.3, 0], [0.55, 0.35, 0], 0.025, '#6e4a2c');
   }
-  return k.mesh();
+  return k.geometry();
 }
 
 function animal(kind, seed) {
@@ -88,7 +86,37 @@ function animal(kind, seed) {
     k.ball(0.055, 0.15, 0, 0.035, c);
     k.box(0.095, 0.14, 0, 0.03, 0.015, 0.015, '#e0a020');
   }
-  return k.mesh(false);
+  return k.geometry();
+}
+
+// Minimal binary heap of [priority, tile].
+function push(heap, item) {
+  let i = heap.push(item) - 1;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (heap[parent][0] <= item[0]) break;
+    heap[i] = heap[parent];
+    i = parent;
+  }
+  heap[i] = item;
+}
+
+function pop(heap) {
+  const top = heap[0];
+  const last = heap.pop();
+  if (heap.length) {
+    let i = 0;
+    for (;;) {
+      let child = i * 2 + 1;
+      if (child >= heap.length) break;
+      if (child + 1 < heap.length && heap[child + 1][0] < heap[child][0]) child += 1;
+      if (heap[child][0] >= last[0]) break;
+      heap[i] = heap[child];
+      i = child;
+    }
+    heap[i] = last;
+  }
+  return top;
 }
 
 // A* over the tile grid; roads are preferred and buildings avoided.
@@ -104,11 +132,7 @@ function findPath(blocked, from, to) {
   const open = [[0, start]];
   cost[start] = 0;
   while (open.length) {
-    let best = 0;
-    for (let i = 1; i < open.length; i++) if (open[i][0] < open[best][0]) best = i;
-    const [, cur] = open[best];
-    open[best] = open[open.length - 1];
-    open.pop();
+    const [, cur] = pop(open);
     if (cur === goal) break;
     const cx = cur % MAP_W;
     const cz = (cur / MAP_W) | 0;
@@ -125,7 +149,7 @@ function findPath(blocked, from, to) {
       if (next < cost[n]) {
         cost[n] = next;
         prev[n] = cur;
-        open.push([next + Math.hypot(gx - x, gz - z) * 0.6, n]);
+        push(open, [next + Math.hypot(gx - x, gz - z) * 0.6, n]);
       }
     }
   }
@@ -134,16 +158,45 @@ function findPath(blocked, from, to) {
   return path;
 }
 
+// Villagers and animals are drawn in batches: a few shared shapes, many copies.
+const PERSON_SHAPES = 12;
+const PEOPLE_PER_SHAPE = 12;
+const ANIMALS_PER_SHAPE = 24;
+const placer = new THREE.Object3D();
+
+function batch(group, geometry, capacity) {
+  const mesh = new THREE.InstancedMesh(geometry, MATERIAL, capacity);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  group.add(mesh);
+  return mesh;
+}
+
+function setInstance(mesh, slot, x, y, z, ry, scale) {
+  placer.position.set(x, y, z);
+  placer.rotation.set(0, ry, 0);
+  placer.scale.setScalar(scale);
+  placer.updateMatrix();
+  mesh.setMatrixAt(slot, placer.matrix);
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
 export class Agents {
   constructor(world) {
     this.world = world;
     this.group = new THREE.Group();
     world.scene.add(this.group);
+    // Every fourth shape is a child, matching every fourth villager.
+    this.people = Array.from({ length: PERSON_SHAPES }, (_, i) => batch(this.group, person(i + 1, i % 4 === 3), PEOPLE_PER_SHAPE));
+    this.beasts = ['goat', 'chicken'].flatMap((kind) => [0, 1, 2].map((c) => batch(this.group, animal(kind, c + 3), ANIMALS_PER_SHAPE)));
+    this.vehicleShapes = new Map();
     this.villagers = [];
     this.traffic = [];
     this.animals = [];
     this.clock = DAY_SECONDS * 0.3;
     this.key = '';
+    this.yardKey = '';
   }
 
   get hour() {
@@ -151,7 +204,9 @@ export class Agents {
   }
 
   reset() {
-    this.group.clear();
+    for (const mesh of [...this.people, ...this.beasts]) mesh.count = 0;
+    for (const t of this.traffic) this.group.remove(t.mesh);
+    this.yardKey = '';
     this.villagers = [];
     this.traffic = [];
     this.animals = [];
@@ -188,7 +243,10 @@ export class Agents {
 
     const target = Math.min(130, Math.round(20 + state.pop / 16));
     while (this.villagers.length < target) this.spawn(this.villagers.length);
-    while (this.villagers.length > target) this.group.remove(this.villagers.pop().mesh);
+    while (this.villagers.length > target) this.villagers.pop();
+    this.people.forEach((mesh, shape) => {
+      mesh.count = this.villagers.filter((_, i) => i % PERSON_SHAPES === shape).length;
+    });
 
     const wanted = ['bicycle', 'bicycle'];
     if (state.transport >= 1) wanted.push('bicycle', 'bicycle');
@@ -198,37 +256,38 @@ export class Agents {
     if (state.plough >= 1 || state.tier >= 2) wanted.push('oxcart');
     for (const t of this.traffic) this.group.remove(t.mesh);
     this.traffic = wanted.map((kind, i) => {
-      const mesh = vehicle(kind);
+      if (!this.vehicleShapes.has(kind)) this.vehicleShapes.set(kind, vehicle(kind));
+      const mesh = new THREE.Mesh(this.vehicleShapes.get(kind), MATERIAL);
       this.group.add(mesh);
       const speed = { bicycle: 1.5, motorbike: 3, matola: 3.2, truck: 2.4, oxcart: 0.6 }[kind];
       return { mesh, road: i % 2, t: ((i * 0.37) % 1), dir: i % 3 ? 1 : -1, speed };
     });
 
-    for (const a of this.animals) this.group.remove(a.mesh);
-    this.animals = [];
     const yards = of('hut', 'kraal', 'crib');
+    const yardKey = yards.map((b) => b.id).join();
+    if (yardKey === this.yardKey) return;
+    this.yardKey = yardKey;
+    this.animals = [];
+    for (const mesh of this.beasts) mesh.count = 0;
     for (let i = 0; i < Math.min(44, yards.length * 3); i++) {
       const home = yards[i % yards.length];
-      const kind = home.type === 'kraal' || i % 5 === 0 ? 'goat' : 'chicken';
-      const mesh = animal(kind, i);
+      const goat = home.type === 'kraal' || i % 5 === 0;
+      const mesh = this.beasts[(goat ? 0 : 3) + (i % 3)];
       const [x, z] = this.spot(home);
-      mesh.position.set(x, 0, z);
-      this.group.add(mesh);
-      this.animals.push({ mesh, home: [x, z], to: [x, z], wait: Math.random() * 3 });
+      const slot = mesh.count++;
+      this.animals.push({ mesh, slot, x, z, ry: 0, home: [x, z], to: [x, z], wait: Math.random() * 3 });
+      setInstance(mesh, slot, x, 0, z, 0, 1);
     }
   }
 
   spawn(i) {
     const child = i % 4 === 3;
-    const mesh = person(i + 1, child);
     const homes = this.places.home;
     const home = homes.length ? homes[i % homes.length] : null;
     const pos = home ? this.spot(home) : [28, 28];
-    mesh.position.set(pos[0], 0, pos[1]);
-    mesh.userData.villager = i;
-    this.group.add(mesh);
     this.villagers.push({
-      mesh, child, home, pos, path: [], wait: Math.random() * 3, step: 0,
+      child, home, pos, path: [], wait: Math.random() * 3, step: 0, heading: 0,
+      shape: i % PERSON_SHAPES, slot: Math.floor(i / PERSON_SHAPES), scale: child ? 0.9 : 1.3,
       name: `${FIRST[(i * 7) % FIRST.length]} ${LAST[(i * 5) % LAST.length]}`,
       age: child ? 6 + (i % 9) : 18 + ((i * 13) % 45),
       activity: 'At home', speed: 1.1 + Math.random() * 0.5,
@@ -262,8 +321,17 @@ export class Agents {
   }
 
   pick(raycaster) {
-    const hit = raycaster.intersectObjects(this.villagers.map((v) => v.mesh), false)[0];
-    return hit ? this.villagers[hit.object.userData.villager] : null;
+    for (const mesh of this.people) mesh.boundingSphere = null; // they move every frame
+    const hit = raycaster.intersectObjects(this.people, false)[0];
+    if (!hit) return null;
+    const shape = this.people.indexOf(hit.object);
+    return this.villagers[hit.instanceId * PERSON_SHAPES + shape] || null;
+  }
+
+  place(v) {
+    const night = this.hour >= 21 || this.hour < 5;
+    const hidden = night && !v.path.length;
+    setInstance(this.people[v.shape], v.slot, v.pos[0], Math.abs(Math.sin(v.step)) * 0.04, v.pos[1], v.heading, hidden ? 0 : v.scale);
   }
 
   update(dt, speedFactor, mud) {
@@ -271,8 +339,7 @@ export class Agents {
     const move = dt * speedFactor;
     let planned = 0;
     this.villagers.forEach((v, i) => {
-      const night = this.hour >= 21 || this.hour < 5;
-      v.mesh.visible = !(night && !v.path.length);
+      this.place(v);
       if (!v.path.length) {
         v.wait -= move;
         if (v.wait <= 0 && planned < 2) {
@@ -293,10 +360,10 @@ export class Agents {
         v.pos = v.path.shift();
       } else {
         v.pos = [v.pos[0] + (dx / d) * step, v.pos[1] + (dz / d) * step];
-        v.mesh.rotation.y = Math.atan2(dx, dz);
+        v.heading = Math.atan2(dx, dz);
       }
       v.step += step * 9;
-      v.mesh.position.set(v.pos[0], Math.abs(Math.sin(v.step)) * 0.04, v.pos[1]);
+      this.place(v);
     });
 
     for (const t of this.traffic) {
@@ -322,14 +389,15 @@ export class Agents {
         a.wait = 1 + Math.random() * 5;
         a.to = [a.home[0] + (Math.random() - 0.5) * 2, a.home[1] + Math.random() - 0.3];
       }
-      const dx = a.to[0] - a.mesh.position.x;
-      const dz = a.to[1] - a.mesh.position.z;
+      const dx = a.to[0] - a.x;
+      const dz = a.to[1] - a.z;
       const d = Math.hypot(dx, dz);
       if (d > 0.05) {
         const step = Math.min(d, 0.5 * move);
-        a.mesh.position.x += (dx / d) * step;
-        a.mesh.position.z += (dz / d) * step;
-        a.mesh.rotation.y = Math.atan2(-dz, dx);
+        a.x += (dx / d) * step;
+        a.z += (dz / d) * step;
+        a.ry = Math.atan2(-dz, dx);
+        setInstance(a.mesh, a.slot, a.x, 0, a.z, a.ry, 1);
       }
     }
   }

@@ -15,15 +15,37 @@ let started = false;
 let toast = { text: '', until: 0 };
 
 const stage = document.getElementById('stage');
+const QUALITY_KEY = 'mmudzi-quality';
+let preference = 'auto';
+try { preference = localStorage.getItem(QUALITY_KEY) || 'auto'; } catch { /* storage blocked */ }
+
 let world;
 try {
-  world = new World(stage);
+  world = new World(stage, preference !== 'low');
 } catch (err) {
   document.getElementById('hud').innerHTML = '<div id="modal"><div class="box dialog"><h2>3D graphics unavailable</h2><p>M’mudzi needs WebGL. Please enable hardware acceleration or try another browser.</p></div></div>';
   throw err;
 }
 const agents = new Agents(world);
+
+// Which graphics chip is drawing? Software drawing is far too slow for full detail.
+const gl = world.renderer.getContext();
+const info = gl.getExtension('WEBGL_debug_renderer_info');
+const gpu = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unknown');
+const softwareGpu = /swiftshader|basic render|llvmpipe|software/i.test(gpu);
+const graphics = { preference, gpu, softwareGpu, fps: 0 };
+
+function setQuality(choice) {
+  graphics.preference = choice;
+  try { localStorage.setItem(QUALITY_KEY, choice); } catch { /* storage blocked */ }
+  world.setQuality(choice !== 'auto' ? choice : softwareGpu ? 'low' : 'medium');
+}
+setQuality(preference);
 const hud = new HUD(document.getElementById('hud'), { action });
+
+function showMenu() {
+  hud.showMenu(hasSave(), started, { ...graphics, level: world.quality });
+}
 
 function storage(fn, fallback) {
   try { return fn(); } catch { return fallback; }
@@ -72,7 +94,11 @@ function action(name, arg) {
       break;
     }
     case 'save': save(); hud.modal(null); break;
-    case 'menu': hud.showMenu(hasSave(), started); break;
+    case 'menu': showMenu(); break;
+    case 'quality':
+      setQuality(arg);
+      if (!hud.$('#modal').hidden) showMenu();
+      break;
     case 'log': hud.showLog(state); break;
     case 'goals': hud.showGoals(state); break;
     case 'closeModal': started = true; hud.modal(null); break;
@@ -210,12 +236,36 @@ function viewCorners() {
 let last = performance.now();
 let time = 0;
 let sinceHud = 1;
+let frames = 0;
+let sampleStart = last;
+let slowSamples = 0;
+
+// In automatic mode, lower the detail if the frame rate stays poor.
+function measure(now) {
+  frames += 1;
+  if (now - sampleStart < 2000) return;
+  graphics.fps = Math.round((frames * 1000) / (now - sampleStart));
+  frames = 0;
+  sampleStart = now;
+  slowSamples = graphics.fps < 28 && !document.hidden ? slowSamples + 1 : 0;
+  if (graphics.preference === 'auto' && slowSamples >= 2 && world.quality !== 'low') {
+    world.setQuality('low');
+    slowSamples = 0;
+    notify('Graphics lowered to keep the game smooth');
+  }
+}
+
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  requestAnimationFrame(frame);
+  if (now - last < 14) return; // no need to draw faster than 60 times a second
+  const elapsed = Math.min(1, (now - last) / 1000);
+  const dt = Math.min(0.1, elapsed);
   last = now;
   time += dt;
+  measure(now);
   const speed = started && hud.$('#modal').hidden ? ui.speed : 0;
-  ui.monthProgress += (dt * speed) / MONTH_SECONDS;
+  // The calendar follows real time, even when frames are slow.
+  ui.monthProgress += (elapsed * speed) / MONTH_SECONDS;
   if (ui.monthProgress >= 1) {
     ui.monthProgress = 0;
     const tier = state.tier;
@@ -235,12 +285,11 @@ function frame(now) {
     draw();
     drawMinimap(minimap, state, viewCorners(), ui.mapMode);
   }
-  requestAnimationFrame(frame);
 }
 
 refreshWorld();
 ui.selection = { id: state.buildings.find((b) => b.type === 'chigayo').id };
-hud.showMenu(hasSave(), false);
+showMenu();
 draw();
 requestAnimationFrame(frame);
 

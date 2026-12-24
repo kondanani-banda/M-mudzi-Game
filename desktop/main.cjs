@@ -7,8 +7,10 @@ const smokeTest = process.argv.includes('--smoke-test');
 
 // Laptops with two graphics chips should use the faster one.
 app.commandLine.appendSwitch('force_high_performance_gpu');
-// Build machines have no graphics card, so allow software 3D for the test only.
-if (smokeTest) app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+// Use older graphics chips that the browser engine would otherwise refuse, and
+// fall back to software drawing rather than showing no game at all.
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 
 function createWindow() {
   const win = new BrowserWindow({

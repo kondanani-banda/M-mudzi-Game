@@ -102,6 +102,9 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
 .dialog ul { list-style: none; margin: 4px 0 12px; }
 .dialog h4.now { color: #ffd580; }
 .dialog .buttons .act { flex: 0 1 auto; margin: 0 auto; }
+.dialog .gfx { align-items: center; justify-content: center; margin-top: 12px; }
+.dialog .gfx .act { margin: 0; }
+.dialog .gfx .chosen { background: #8a6a35; border-color: #ffd75a; }
 .log p { display: flex; align-items: center; gap: 8px; }
 .log small { color: #a8967a; min-width: 50px; }
 .log .quiet { opacity: 0.55; }

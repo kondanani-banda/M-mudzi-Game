@@ -285,13 +285,16 @@ export class HUD {
     }).join('')}</div><div class="buttons">${btn('closeModal', 'Close')}</div>`);
   }
 
-  showMenu(hasSave, inGame) {
+  showMenu(hasSave, inGame, gfx) {
     this.modal(`<h1>M’mudzi</h1><p class="sub">“In the Village” — Malawi Village to Town Simulator</p>
       <div class="starts">
         <button class="card" data-action="start" data-arg="centre"><b>Trading Centre</b><span>Year 4, planting season. 1,420 people, a market and a mill. Grow it into a boma — but the grain stores must last until April.</span></button>
         <button class="card" data-action="start" data-arg="village"><b>New Village</b><span>Year 1. A few thatched compounds, a rope well and 240 people. Start from subsistence.</span></button>
       </div>
       <div class="buttons">${hasSave ? btn('load', 'Continue saved game') : ''}${inGame ? btn('save', 'Save game') : ''}${inGame ? btn('closeModal', 'Resume') : ''}</div>
+      <div class="buttons gfx"><span>Graphics:</span>${['auto', 'low', 'medium', 'high'].map((q) => btn('quality', q[0].toUpperCase() + q.slice(1), { arg: q, cls: q === gfx.preference ? 'chosen' : '' })).join('')}</div>
+      <p class="dim">Running at ${gfx.level} detail${gfx.fps ? ` · ${gfx.fps} frames a second` : ''} · ${esc(gfx.gpu)}</p>
+      ${gfx.softwareGpu ? '<p class="warn">Your graphics chip is not being used, so the game will be slow. Update the graphics driver, then restart.</p>' : ''}
       <p class="dim">Drag to pan · right-drag to orbit · scroll to zoom · Q/E rotate · click buildings and villagers to inspect<br>Space pause · 1/2/3 speed · Esc cancel · Home reset view</p>`);
   }
 }
