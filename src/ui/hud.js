@@ -170,13 +170,16 @@ function inspector(state, selection) {
   }
   if (b.type === 'field') {
     const crop = CROPS[b.crop];
-    const locked = b.planted && !sim.isPlantingWindow(state.month);
-    body += row('Crop', b.planted ? `${Math.round(b.growth * 100)}% grown` : 'Fallow')
-      + row('Harvest', MONTHS[b.offSeason && b.planted ? 8 : crop.harvest]) + row('Soil', `${Math.round(state.soil)}%`)
-      + row('Fertilizer', b.fertilised ? 'Applied' : b.fertilise ? 'Planned' : 'None')
+    const locked = (b.planted && !sim.isPlantingWindow(state.month)) || b.fallow;
+    body += row('Crop', b.fallow ? 'Resting (fallow)' : b.planted ? `${Math.round(b.growth * 100)}% grown` : 'Fallow')
+      + row('Harvest', b.fallow ? '—' : MONTHS[b.offSeason && b.planted ? 8 : crop.harvest])
+      + row('Field soil', `${Math.round(b.soil ?? state.soil)}% ${(b.soil ?? state.soil) >= 65 ? '<span class="up">high</span>' : (b.soil ?? state.soil) < 40 ? '<span class="down">poor</span>' : ''}`)
+      + (b.lastCrop && b.lastCrop !== b.crop ? row('Last crop', `${CROPS[b.lastCrop].name} → rotation bonus`) : '')
+      + row('Fertilizer', b.fallow ? 'Paused' : b.fertilised ? 'Applied' : b.fertilise ? 'Planned' : 'None')
       + `<label>Plant <select data-action="crop" data-arg="${b.id}" ${locked ? 'disabled' : ''}>${Object.entries(CROPS).map(([k, c]) => `<option value="${k}" ${k === b.crop ? 'selected' : ''}>${c.name}</option>`).join('')}</select></label>`
-      + (locked ? '<p class="dim">Change crops at planting time (Nov–Dec).</p>' : '')
-      + btn('fertToggle', b.fertilise ? 'Stop fertilising this field' : 'Fertilise this field', { arg: b.id });
+      + (locked ? `<p class="dim">${b.fallow ? 'End fallow to sow again.' : 'Change crops at planting time (Nov–Dec).'}</p>` : '')
+      + btn('fertToggle', b.fertilise ? 'Stop fertilising this field' : 'Fertilise this field', { arg: b.id, off: b.fallow })
+      + btn('fallow', b.fallow ? 'End fallow' : 'Rest field (fallow)', { arg: b.id });
   }
   body += `<p class="dim">${d.desc}</p>${b.type === 'chigayo' ? btn('fuel', `Buy 240 L diesel — MK ${fmt(240 * sim.FUEL_PRICE)}`, { arg: 240 }) : ''}`
     + btn('demolish', b.progress < 1 ? 'Cancel (50% refund)' : 'Demolish', { arg: b.id, cls: 'danger' });

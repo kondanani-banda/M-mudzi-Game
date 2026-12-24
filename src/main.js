@@ -119,6 +119,7 @@ function action(name, arg) {
     case 'repair': attempt(sim.repair(state, Number(arg))); break;
     case 'demolish': attempt(sim.demolish(state, Number(arg))); ui.selection = null; break;
     case 'crop': attempt(sim.setCrop(state, Number(a), b)); break;
+    case 'fallow': attempt(sim.toggleFallow(state, Number(arg))); break;
     case 'fertToggle': {
       const f = state.buildings.find((x) => x.id === Number(arg));
       if (f) f.fertilise = !f.fertilise;

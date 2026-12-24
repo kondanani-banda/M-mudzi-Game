@@ -87,7 +87,10 @@ export function affordability(state, type) {
 
 function addBuilding(state, type, x, z, extra = {}) {
   const b = { id: state.nextId++, type, x, z, progress: 1, broken: false, ...extra };
-  if (type === 'field') Object.assign(b, { crop: extra.crop || 'maize', fertilise: true, fertilised: false, planted: false, growth: 0 });
+  if (type === 'field') Object.assign(b, {
+    crop: extra.crop || 'maize', fertilise: true, fertilised: false, planted: false, growth: 0,
+    soil: Math.round(state.soil), lastCrop: null, rotationBonus: 0, fallow: false,
+  });
   state.buildings.push(b);
   return b;
 }
@@ -126,8 +129,18 @@ export function isPlantingWindow(month) {
 export function setCrop(state, id, crop) {
   const b = state.buildings.find((v) => v.id === id && v.type === 'field');
   if (!b || !CROPS[crop]) return { ok: false, reason: 'No such field' };
+  if (b.fallow) return { ok: false, reason: 'This field is resting — end fallow first' };
   if (b.planted && !isPlantingWindow(state.month)) return { ok: false, reason: 'This crop is already in the ground' };
   b.crop = crop;
+  return { ok: true };
+}
+
+export function toggleFallow(state, id) {
+  const b = state.buildings.find((v) => v.id === id && v.type === 'field');
+  if (!b) return { ok: false, reason: 'No such field' };
+  if (!b.fallow && b.planted) return { ok: false, reason: 'Cannot rest a field with a crop in it' };
+  b.fallow = !b.fallow;
+  log(state, b.fallow ? 'A field was rested to recover fertility' : 'A rested field is back in cultivation', 'info', 'farm');
   return { ok: true };
 }
 
@@ -378,12 +391,18 @@ function farm(state, ratio) {
   const m = state.month;
   const fields = done(state).filter((b) => b.type === 'field');
   for (const f of fields) {
+    f.soil ??= state.soil;
+    if (f.fallow) {
+      f.soil = clamp(f.soil + 1.2, 15, 100);
+      continue;
+    }
     const crop = CROPS[f.crop];
+    const rotation = f.lastCrop && f.lastCrop !== f.crop ? (crop.legume ? 0.15 : 0.08) : 0;
     const planting = isPlantingWindow(m) || (m === 0 && !f.planted);
     if (!f.planted && planting) {
-      Object.assign(f, { planted: true, growth: 0.15, care: 0, months: 0, fertilised: false, offSeason: false });
+      Object.assign(f, { planted: true, growth: 0.15, care: 0, months: 0, fertilised: false, offSeason: false, rotationBonus: rotation });
     } else if (!f.planted && m === 4 && state.irrigation) {
-      Object.assign(f, { planted: true, growth: 0.15, care: 0, months: 0, fertilised: false, offSeason: true });
+      Object.assign(f, { planted: true, growth: 0.15, care: 0, months: 0, fertilised: false, offSeason: true, rotationBonus: rotation });
     }
     if (!f.planted) continue;
     f.months += 1;
@@ -395,23 +414,29 @@ function farm(state, ratio) {
     }
     const harvestNow = f.offSeason ? m === 8 : m === crop.harvest;
     if (!harvestNow) continue;
-    const soil = 0.45 + state.soil / 125;
+    const soil = 0.45 + f.soil / 125;
     let kg = crop.yield * soil * (f.care / f.months) * PLOUGH[state.plough].yield;
     kg *= f.fertilised ? 1.3 : 0.85;
+    kg *= 1 + (f.rotationBonus || 0);
     if (state.drought && !crop.hardy && !state.irrigation) kg *= 0.65;
     if (state.armyworm && f.crop === 'maize') kg *= 0.6;
     if (f.offSeason) kg *= 0.5;
     kg = Math.round(kg * Math.min(1, f.months / 4));
     const stored = addStock(state, crop.store, Math.round(kg * (crop.feeds ?? 1)));
     state.harvested += stored;
-    let soilChange = crop.legume ? 1.2 : -1.1 * (crop.drains || 1);
-    if (f.fertilised) soilChange += 0.6;
-    // Fertility is an average across the district's fields.
-    state.soil = clamp(state.soil + soilChange * (6 / Math.max(6, fields.length)), 15, 100);
+    let soilChange = crop.legume ? 2.0 : -1.6 * (crop.drains || 1);
+    if (f.fertilised) soilChange += 0.8;
+    if (f.rotationBonus) soilChange += 0.4;
+    f.soil = clamp(f.soil + soilChange, 15, 100);
+    const rotated = Boolean(f.rotationBonus);
+    f.lastCrop = f.crop;
+    f.rotationBonus = 0;
     f.planted = false;
     f.growth = 0;
-    log(state, `Harvest in: ${fmt(kg)} kg of ${crop.name}`, 'good', 'farm');
+    log(state, `Harvest in: ${fmt(kg)} kg of ${crop.name}${rotated ? ' (rotation bonus)' : ''}`, 'good', 'farm');
   }
+  // District fertility is the average of the village's fields.
+  if (fields.length) state.soil = Math.round(fields.reduce((s, f) => s + (f.soil ?? state.soil), 0) / fields.length);
 }
 
 function feed(state) {
@@ -481,7 +506,10 @@ function economy(state, ratio) {
 function environment(state) {
   const woodlots = countDone(state, 'woodlot');
   state.forest = clamp(state.forest - (state.pop / 9000) * ENERGY[state.energy].wood * (state.power ? 0.7 : 1) + woodlots * 0.5 + 0.08);
-  if (state.forest < 30 && isRainy(state.month)) state.soil = clamp(state.soil - 0.6, 15, 100);
+  if (state.forest < 30 && isRainy(state.month)) {
+    state.soil = clamp(state.soil - 0.6, 15, 100);
+    for (const f of done(state)) if (f.type === 'field') f.soil = clamp((f.soil ?? state.soil) - 0.6, 15, 100);
+  }
 }
 
 function construct(state) {
@@ -608,7 +636,7 @@ export function migrate(data) {
   out.history = Array.isArray(data.history) ? data.history : [];
   for (const b of out.buildings) {
     if (b.type === 'field') {
-      b.soil ??= 1;
+      b.soil ??= base.soil;
       b.lastCrop ??= null;
       b.fallow ??= false;
       b.rotationBonus ??= 0;
@@ -651,7 +679,7 @@ export function createGame(scenario = 'centre', seed = 265) {
     addBuilding(state, 'hall', 45, 29, { progress: 0.45 });
   }
   for (const f of state.buildings) {
-    if (f.type === 'field') Object.assign(f, { planted: true, growth: 0.35, care: 1, months: 1, offSeason: false });
+    if (f.type === 'field') Object.assign(f, { planted: true, growth: 0.35, care: 1, months: 1, offSeason: false, soil: Math.round(state.soil) });
   }
   refresh(state);
   if (scenario === 'village') {

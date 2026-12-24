@@ -71,7 +71,7 @@ export const BUILDINGS = {
     desc: 'Plastered main-street blocks with rooftop solar.' },
 
   field: { cat: 'farming', name: 'Crop Field', w: 6, h: 5, cost: 80000, time: 1, workers: 25, tier: 1,
-    desc: 'Choose a crop. Planted Nov–Dec, harvested from April.' },
+    desc: 'Choose a crop. Planted Nov–Dec, harvested from April. Rotate crops or rest fallow to keep soil fertile.' },
   crib: { cat: 'farming', name: 'Grain Crib (Nkhokwe)', w: 2, h: 2, cost: 60000, time: 1, storage: 12000, tier: 1,
     desc: 'Raised store that cuts pest and rot losses.' },
   silo: { cat: 'farming', name: 'Community Silo', w: 3, h: 3, cost: 1800000, bricks: 6000, time: 2, storage: 60000, tier: 2,
