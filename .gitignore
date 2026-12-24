@@ -1,2 +1,5 @@
 node_modules
 dist
+
+# Generated build artifact (output of `npm run standalone`)
+mmudzi-standalone.html
