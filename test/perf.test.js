@@ -21,6 +21,11 @@ test('every tier describes a cheaper picture than the one above it', () => {
     if (worse.shadows) assert.ok(better.shadowSize >= worse.shadowSize);
   }
   assert.equal(QUALITY.minimum.shadows, false);
+  // Leafy canopies are the most expensive thing on screen, so the cheap tiers
+  // use the faceted (20-triangle) version rather than the round one.
+  assert.equal(QUALITY.high.treeRound, 1);
+  for (const tier of ['medium', 'low', 'minimum']) assert.equal(QUALITY[tier].treeRound, 0);
+  for (let i = 1; i < TIERS.length; i++) assert.ok(QUALITY[TIERS[i]].crops >= QUALITY[TIERS[i - 1]].crops);
 });
 
 test('detectTier reads the device hints', () => {
