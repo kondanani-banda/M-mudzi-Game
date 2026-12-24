@@ -211,3 +211,7 @@ a { color: #8fc8ff; }
   .dialog .card { min-height: 0; }
   .cards, .starts { grid-template-columns: 1fr 1fr; }
 }
+
+.account { max-height: 62vh; overflow-y: auto; text-align: left; }
+.account label { display: block; margin: 6px 0; }
+.account h4, .account .buttons { text-align: center; justify-content: center; }

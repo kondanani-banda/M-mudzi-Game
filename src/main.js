@@ -1,4 +1,8 @@
 import './style.css';
+import { CLOUD } from './cloud/config.js';
+import { fromSaveCode, isSave, toSaveCode } from './cloud/savecode.js';
+import { CloudSync } from './cloud/sync.js';
+import { accountDialog, conflictDialog } from './ui/account.js';
 import { App } from '@capacitor/app';
 import { answerLesson } from './sim/civics.js';
 import { proposeProject, startProgramme } from './sim/nation.js';
@@ -131,9 +135,80 @@ function storage(fn, fallback) {
   try { return fn(); } catch { return fallback; }
 }
 const hasSave = () => storage(() => Boolean(localStorage.getItem(SAVE_KEY)), false);
+const readSave = () => storage(() => {
+  const data = JSON.parse(localStorage.getItem(SAVE_KEY));
+  return isSave(data, sim.SAVE_VERSION) ? data : null;
+}, null);
+const writeSave = (data) => storage(() => (localStorage.setItem(SAVE_KEY, JSON.stringify(data)), true), false);
+
+// window.__cloudConfig lets tests use a stand-in server.
+const cloud = new CloudSync({
+  config: window.__cloudConfig || CLOUD,
+  store: {
+    get: (key) => storage(() => JSON.parse(localStorage.getItem(key)), null),
+    set: (key, value) => storage(() => localStorage.setItem(key, JSON.stringify(value)), null),
+  },
+  game: {
+    read: readSave,
+    write: (data) => { if (isSave(data, sim.SAVE_VERSION)) writeSave(data); },
+    playing: () => started,
+  },
+  onChange: onCloud,
+});
+
+// Dialogs are only redrawn when something happens, so typing is never wiped.
+let cloudStatus = cloud.status;
+function onCloud(status) {
+  const changed = status !== cloudStatus;
+  cloudStatus = status;
+  if (!changed) return;
+  if (status === 'conflict') askWhich();
+  else if (hud.$('#modal .account')) showAccount();
+  else if (status === 'synced' && !started && hud.$('#modal [data-action="start"]')) showMenu();
+}
+
+const showAccount = (message) => hud.modal(accountDialog(cloud, message));
+
+function askWhich() {
+  ui.speed = 0;
+  hud.modal(conflictDialog(started ? state : readSave(), cloud.remote?.data));
+}
+
+async function sign(method) {
+  const email = hud.$('#email')?.value.trim();
+  const password = hud.$('#password')?.value;
+  if (!email || !password || password.length < 6) {
+    notify('Enter your email and a password of 6 or more characters');
+    return;
+  }
+  if (started) save(true);
+  notify('Connecting…');
+  const result = await cloud[method](email, password);
+  if (cloud.status !== 'conflict') showAccount(result.ok ? '' : result.reason);
+}
+
+async function copySave() {
+  if (started) save(true);
+  const data = readSave();
+  if (!data) return notify('There is no village to copy yet');
+  const code = await toSaveCode(data);
+  const manual = () => window.prompt('Copy this save code', code);
+  if (!navigator.clipboard) return manual();
+  return navigator.clipboard.writeText(code).then(() => notify('Save code copied'), manual);
+}
+
+async function restore() {
+  const data = await fromSaveCode(hud.$('#savecode')?.value, sim.SAVE_VERSION);
+  if (!data) return notify('That save code is not valid');
+  if (hasSave() && !window.confirm('Replace the village saved on this device?')) return undefined;
+  begin(sim.upgradeSave(data));
+  save(true);
+  return notify('Village loaded');
+}
 
 function save(quiet) {
-  const ok = storage(() => (localStorage.setItem(SAVE_KEY, JSON.stringify(state)), true), false);
+  const ok = writeSave(state);
+  if (ok) cloud.markDirty();
   if (!quiet) notify(ok ? 'Game saved' : 'Saving is blocked in this browser');
 }
 
@@ -170,7 +245,27 @@ const attempt = (result) => {
 function action(name, arg) {
   const [a, b] = String(arg ?? '').split(':');
   switch (name) {
-    case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1)); break;
+    case 'start':
+      if (hasSave() && !window.confirm('Start again? This replaces your saved village, on your account too.')) break;
+      begin(sim.createGame(arg, (Date.now() % 100000) + 1));
+      break;
+    case 'account': showAccount(); break;
+    case 'signIn': sign('signIn'); break;
+    case 'signUp': sign('signUp'); break;
+    case 'signOut': cloud.signOut(); break;
+    case 'syncNow':
+      if (started) save(true);
+      else cloud.sync();
+      break;
+    case 'resolve':
+      cloud.resolve(arg).then((data) => {
+        if (data && isSave(data, sim.SAVE_VERSION)) begin(sim.upgradeSave(data));
+        else if (cloud.status !== 'conflict') showAccount();
+      });
+      break;
+    case 'closeConflict': hud.modal(null); if (!started) showMenu(); break;
+    case 'copySave': copySave(); break;
+    case 'restore': restore(); break;
     case 'load': {
       const data = storage(() => JSON.parse(localStorage.getItem(SAVE_KEY)), null);
       if (data?.version === sim.SAVE_VERSION) begin(sim.upgradeSave(data));
@@ -337,7 +432,11 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('resize', () => world.resize());
 
 // Android may close a background app without warning.
-document.addEventListener('visibilitychange', () => { if (document.hidden && started) save(true); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) cloud.sync(); // another device may have played meanwhile
+  else if (started) save(true);
+});
+window.addEventListener('online', () => cloud.sync());
 
 // The Android back button closes whatever is open before leaving the game.
 App.addListener('backButton', () => {
@@ -440,3 +539,5 @@ draw();
 requestAnimationFrame(frame);
 
 window.__mmudzi = { get state() { return state; }, get visiting() { return visiting; }, ui, world, action };
+
+cloud.sync();

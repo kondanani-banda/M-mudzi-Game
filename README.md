@@ -23,6 +23,24 @@ Then add three repository secrets (*Settings → Secrets and variables → Actio
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`mmudzi`).
 Keep the key file safe and never commit it.
 
+## Play on any device
+
+**Save code (works now, no account).** Menu → *Sign in · move my village* → *Copy my save code*.
+Send it to yourself and paste it on the other device.
+
+**Sign in and sync (one-time setup by the game's owner).**
+
+1. Create a free project at [supabase.com](https://supabase.com).
+2. Open the **SQL Editor**, paste all of [`supabase/schema.sql`](supabase/schema.sql) and run it.
+3. Under **Authentication → Sign In / Providers → Email**, switch off *Confirm email*.
+4. Copy the **Project URL** and the **anon / publishable** key into `src/cloud/config.js`, then
+   publish a new release. Never use the `service_role` or `secret` key.
+
+Players then create an account with an email and password. The village uploads each time the game
+saves, and if two devices have different progress the player chooses which to keep.
+Limits: there is no password reset screen, emails are not verified, and free Supabase projects
+pause after about a week without use.
+
 ## Offline and multiplayer
 
 The game, lessons and saves work with no internet. Under **Other Villages**:
