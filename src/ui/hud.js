@@ -150,6 +150,8 @@ PANELS.council = (s) => {
     ${s.policies[key] ? '<p class="up">✔ Running</p>'
       : btn('policy', `Launch ${o.name} — MK ${fmt(o.cost)}`, { arg: key, off: s.money < o.cost || o.tier > s.tier })}<hr>`).join('');
   return ['Village Council', `<p class="dim">Set taxes and fund shared services. Larger levies fill the treasury but make people unhappy.</p>
+    <div class="row"><span>Season outlook</span><b>${s.outlook}</b></div>
+    <div class="row"><span>Score</span><b>${fmt(sim.score(s))}</b></div>
     <div class="row"><span>Market levy</span><b>${LEVIES[levy].name}</b></div>
     <div class="buttons">${LEVIES.map((l, i) => btn('levy', l.name, { arg: i, off: i === levy, cls: i === levy ? 'on' : '' })).join('')}</div><hr>
     ${offers}`];
@@ -255,6 +257,8 @@ export class HUD {
       <div id="tip" hidden></div>
       <nav id="menu">${MENU.map((g) => `<div class="group"><h4>${g.title || '&nbsp;'}</h4><div>${g.items.map(([id, icon, label]) =>
         `<button data-action="open" data-arg="${id}">${ICONS[icon]}<span>${label}</span></button>`).join('')}</div></div>`).join('')}</nav>
+      <input id="import" type="file" accept="application/json,.json" hidden>
+      <input id="import" type="file" accept="application/json,.json" hidden>
       <div id="modal" hidden></div>`;
     root.addEventListener('click', (e) => {
       this.handlers.unlock?.();
@@ -316,16 +320,16 @@ export class HUD {
     }
 
     const goals = sim.milestones(state).filter((m) => !m.done);
-    this.set('#objective', state.won ? '<b>Victory!</b> A self-sustaining boma'
-      : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}</small>`);
+    this.set('#objective', state.won ? `<b>Victory!</b> ${fmt(sim.score(state))} pts · sandbox mode<small>${state.achievements.length}/${sim.ACHIEVEMENTS.length} achievements · Year ${state.year}</small>`
+      : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}${state.difficulty !== 'normal' ? ` · ${state.difficulty}` : ''}</small>`);
 
     const alerts = [];
     const add = (icon, text, tone, action = 'open', arg = '') => alerts.push(`<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${text}</span></button>`);
     if (state.hunger > 0.05) add('food', 'Njala! Buy maize now', 'bad', 'open', 'maize');
     else if (runway.months <= 2) add('hourglass', `Grain for only ${runway.months} months`, 'bad', 'open', 'maize');
     else if (runway.months <= 4 || state.stock.maize < state.pop * 6) add('food', 'Grain stores running low', 'warn', 'open', 'maize');
-    if (state.month === 9) add('rain', 'Rainy season arriving soon', 'info', 'open', 'fisp');
-    if (state.month === 10) add('rain', 'Planting season: rains are here', 'info', 'open', 'fisp');
+    if (state.month === 9) add('rain', `Outlook: ${state.outlook}`, state.outlook === 'Good rains expected' ? 'info' : 'warn', 'open', 'council');
+    if (state.month === 10) add('rain', `Planting season · ${state.outlook}`, 'info', 'open', 'fisp');
     if (state.buildings.some((b) => b.type === 'chigayo' && b.progress >= 1) && !state.power && state.fuel < sim.MILL_FUEL) add('fire', 'Maize Mill fuel low', 'warn', 'open', 'energy');
     if (state.stock.tobacco > 0) add('tobacco', isAuctionOpen(state.month) ? 'Tobacco harvest ready for Auction' : 'Tobacco bales awaiting Auction', 'good', 'open', 'tobacco');
     if (state.armyworm) add('bug', 'Fall armyworm! Spray (MK 120k)', 'bad', 'spray');
@@ -378,7 +382,19 @@ export class HUD {
       const tier = i + 1;
       const list = tier === state.tier ? sim.milestones(state) : t.milestones.map((m) => ({ ...m, done: tier < state.tier }));
       return `<h4 class="${tier === state.tier ? 'now' : ''}">Tier ${tier}: ${t.name}</h4><ul>${list.map((m) => `<li class="${m.done ? 'up' : ''}">${m.done ? '✔' : '○'} ${m.label}</li>`).join('')}</ul>`;
-    }).join('')}</div><div class="buttons">${btn('closeModal', 'Close')}</div>`);
+    }).join('')}<h4>Achievements (${state.achievements.length}/${sim.ACHIEVEMENTS.length}) · Score ${fmt(sim.score(state))}</h4>
+      <ul>${sim.ACHIEVEMENTS.map((a) => `<li class="${state.achievements.includes(a.id) ? 'up' : ''}">${state.achievements.includes(a.id) ? '✔' : '○'} <b>${a.name}</b> — ${a.desc}</li>`).join('')}</ul>
+      </div><div class="buttons">${btn('closeModal', 'Close')}</div>`);
+  }
+
+  showVictory(state) {
+    this.modal(`<h2>Zikomo! A thriving Boma</h2><p class="sub">Your village grew into a self-sustaining town.</p>
+      <div class="row"><span>Final score</span><b class="up">${fmt(sim.score(state))}</b></div>
+      <div class="row"><span>Years elapsed</span><b>${state.year}</b></div>
+      <div class="row"><span>Residents</span><b>${fmt(state.pop)}</b></div>
+      <div class="row"><span>Achievements</span><b>${state.achievements.length}/${sim.ACHIEVEMENTS.length}</b></div>
+      <div class="row"><span>Forest / Soil</span><b>${Math.round(state.forest)}% / ${Math.round(state.soil)}%</b></div>
+      <div class="buttons">${btn('dismissVictory', 'Keep playing in sandbox')}${btn('log', 'Read the chronicle')}</div>`);
   }
 
   showLedger(state) {
@@ -418,13 +434,21 @@ export class HUD {
       <div class="buttons">${btn('closeModal', 'Continue')}${btn('annualToggle', 'Hide yearly reports')}</div>`);
   }
 
-  showMenu(hasSave, inGame) {
+  showMenu(hasSave, inGame, slots = []) {
+    const slotRows = slots.map((s, i) => `<div class="slot">
+      <span><b>Slot ${i + 1}</b> — ${s.summary}</span>
+      ${s.summary === 'Empty' ? '' : btn('loadSlot', 'Load', { arg: i + 1 })}
+      ${inGame ? btn('saveSlot', 'Save here', { arg: i + 1 }) : ''}
+    </div>`).join('');
     this.modal(`<h1>M’mudzi</h1><p class="sub">“In the Village” — Malawi Village to Town Simulator</p>
       <div class="starts">
         <button class="card" data-action="start" data-arg="centre"><b>Trading Centre</b><span>Year 4, planting season. 1,420 people, a market and a mill. Grow it into a boma — but the grain stores must last until April.</span></button>
         <button class="card" data-action="start" data-arg="village"><b>New Village</b><span>Year 1. A few thatched compounds, a rope well and 240 people. Start from subsistence.</span></button>
+        <button class="card" data-action="start" data-arg="drought"><b>Drought Years</b><span>A harsher climate: dry spells are likely. Plant hardy cassava and pigeon peas, build storage, and consider irrigation or insurance.</span></button>
+        <button class="card" data-action="start" data-arg="floodplain"><b>River Floodplain</b><span>Heavy rains wash out roads and spoil grain. Build on high ground and protect your harvest with cribs and silos.</span></button>
       </div>
-      <div class="buttons">${hasSave ? btn('load', 'Continue saved game') : ''}${inGame ? btn('save', 'Save game') : ''}${inGame ? btn('closeModal', 'Resume') : ''}</div>
+      ${hasSave || inGame ? `<h4>Saved games</h4><div class="slots">${slotRows}</div>` : ''}
+      <div class="buttons">${inGame ? btn('export', 'Export save JSON') : ''}${btn('import', 'Import save JSON')}${inGame ? btn('closeModal', 'Resume') : ''}</div>
       <p class="dim">Drag to pan · right-drag to orbit · scroll to zoom · Q/E rotate · click buildings and villagers to inspect<br>Space pause · 1/2/3 speed · Esc cancel · Home reset view</p>`);
   }
 }

@@ -484,8 +484,45 @@ export function checkProgress(state) {
     log(state, `The community has grown into a ${TIERS[state.tier - 1].name}!`, 'good', 'star');
   } else {
     state.won = true;
+    state.victoryShown = false;
     log(state, 'Zikomo! Your boma is a thriving, self-sustaining trading hub.', 'good', 'star');
   }
+}
+
+export const score = (state) => Math.max(0, Math.round(
+  state.pop * 2 + state.year * 150 + state.happiness * 40 + state.health * 20
+  + state.forest * 30 + state.soil * 20 - state.debt / 5000 + (state.won ? 5000 : 0),
+));
+
+export const ACHIEVEMENTS = [
+  { id: 'first_harvest', name: 'First Harvest', desc: 'Bring in 10,000 kg of produce',
+    test: (s) => s.harvested >= 10000 },
+  { id: 'lean_survivor', name: 'Through Njala', desc: 'Survive Jan–Mar with no hunger',
+    test: (s) => s.month === 3 && s.history.slice(-3).length === 3
+      && s.history.slice(-3).every((r) => r.month >= 0 && r.month <= 2 && r.hunger <= 1) },
+  { id: 'clean_water', name: 'Clean Water for All', desc: 'Reach 90% clean water access',
+    test: (s) => s.water >= 90 },
+  { id: 'healthy_village', name: 'Healthy Community', desc: '85% health with 500+ residents',
+    test: (s) => s.health >= 85 && s.pop >= 500 },
+  { id: 'self_sufficient', name: 'Granaries Full', desc: '9+ months of grain with 800+ people',
+    test: (s) => s.pop >= 800 && grainRunway(s).months >= 9 && s.hunger === 0 },
+  { id: 'green_boma', name: 'Miombo Steward', desc: 'Keep 70% forest cover to year 5',
+    test: (s) => s.forest >= 70 && s.year >= 5 },
+  { id: 'debt_free', name: 'Out of Debt', desc: 'MK 3M in the bank with no loans by year 4',
+    test: (s) => s.year >= 4 && s.debt === 0 && s.money >= 3000000 },
+  { id: 'trading_centre', name: 'Malonda', desc: 'Grow into a Trading Centre', test: (s) => s.tier >= 2 },
+  { id: 'boma', name: 'Tawuni', desc: 'Found a thriving Boma', test: (s) => s.won },
+];
+
+export function checkAchievements(state) {
+  let unlocked = 0;
+  for (const a of ACHIEVEMENTS) {
+    if (state.achievements.includes(a.id) || !a.test(state)) continue;
+    state.achievements.push(a.id);
+    log(state, `Achievement unlocked: ${a.name}`, 'good', 'star');
+    unlocked += 1;
+  }
+  return unlocked;
 }
 
 // ---------------------------------------------------------------- Monthly tick
@@ -628,11 +665,20 @@ function construct(state) {
 
 function events(state) {
   const m = state.month;
+  const insure = (amount, reason) => {
+    if (!state.policies?.insurance) return;
+    state.money += amount;
+    log(state, `Crop insurance paid MK ${fmt(amount)} for ${reason}`, 'good', 'money');
+  };
   if (m === 9) {
     state.drought = false;
     state.vouchers = Math.round(20 + state.pop / 40);
+    const dry = rand(state), flood = rand(state);
+    state.outlook = dry < (state.droughtRisk ?? 0.2) ? 'Dry spell likely'
+      : flood < (state.floodRisk ?? 0.15) ? 'Heavy rains & flooding likely'
+        : 'Good rains expected';
     log(state, `FISP/AIP registration open: ${state.vouchers} subsidised bags allocated`, 'info', 'farm');
-    log(state, 'Rainy season arriving soon', 'info', 'rain');
+    log(state, `Season outlook: ${state.outlook}`, state.outlook === 'Good rains expected' ? 'info' : 'warn', 'rain');
   }
   if (m === 3) {
     state.armyworm = false;
@@ -640,16 +686,19 @@ function events(state) {
   }
   if (m === 0) {
     log(state, 'The lean season has begun — watch the grain stores', 'warn', 'food');
-    if (rand(state) < 0.2) {
+    const forecastDry = state.outlook === 'Dry spell likely';
+    if (forecastDry || rand(state) < 0.06) {
       state.drought = true;
       log(state, 'Dry spell: rains have stalled, yields will suffer', 'bad', 'fire');
+      insure(400000, 'drought');
     }
   }
   if ((m === 11 || m === 0 || m === 1) && !state.armyworm && rand(state) < 0.12) {
     state.armyworm = true;
     log(state, 'Crop disease alert: Fall armyworm in the maize', 'bad', 'bug');
+    insure(200000, 'armyworm damage');
   }
-  if ((m === 0 || m === 1) && rand(state) < 0.15) {
+  if ((m === 0 || m === 1) && rand(state) < (state.outlook === 'Heavy rains & flooding likely' ? 0.6 : (state.floodRisk ?? 0.15) * 0.4)) {
     const lost = Math.round(state.stock.maize * 0.08);
     state.stock.maize -= lost;
     log(state, `River flooding: roads are cut and ${fmt(lost)} kg of grain was spoiled`, 'bad', 'rain');
@@ -700,6 +749,7 @@ export function advanceMonth(state) {
   demographics(state);
   refresh(state);
   checkProgress(state);
+  checkAchievements(state);
   log(state, `${MONTHS[state.month]}: income MK ${fmt(state.lastIncome)}, costs MK ${fmt(state.lastUpkeep)}`, 'quiet', 'money');
   state.history.push({
     year: state.year, month: state.month, pop: state.pop, money: Math.round(state.money),
@@ -723,8 +773,9 @@ function baseState(seed) {
     soil: 74, forest: 80, hunger: 0, ganyu: 0, drive: 0, drought: false, armyworm: false,
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], log: [],
-    history: [], showAnnualReport: true,
-    policies: { levy: 0, extension: false, grainBank: false },
+    history: [], showAnnualReport: true, achievements: [], victoryShown: false,
+    difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
+    policies: { levy: 0, extension: false, grainBank: false, insurance: false },
   };
 }
 
@@ -739,6 +790,7 @@ export function migrate(data) {
   out.buildings = Array.isArray(data.buildings) ? data.buildings : [];
   out.log = Array.isArray(data.log) ? data.log : [];
   out.history = Array.isArray(data.history) ? data.history : [];
+  out.achievements = Array.isArray(data.achievements) ? data.achievements : [];
   for (const b of out.buildings) {
     if (b.type === 'field') {
       b.soil ??= base.soil;
@@ -773,9 +825,10 @@ const TRADING_CENTRE = [
 
 export function createGame(scenario = 'centre', seed = 265) {
   const state = baseState(seed);
-  const layout = scenario === 'village' ? VILLAGE : TRADING_CENTRE;
+  const villageStart = scenario === 'village' || scenario === 'drought' || scenario === 'floodplain';
+  const layout = villageStart ? VILLAGE : TRADING_CENTRE;
   for (const [type, x, z, crop] of layout) addBuilding(state, type, x, z, crop ? { crop } : {});
-  if (scenario !== 'village') {
+  if (!villageStart) {
     Object.assign(state, {
       tier: 2, year: 4, pop: 1420, popDelta: 42, money: 2840000, bricks: 9000, fertiliser: 48,
       vouchers: 30, fuel: 40, soil: 68, forest: 61, transport: 2,
@@ -783,12 +836,24 @@ export function createGame(scenario = 'centre', seed = 265) {
     Object.assign(state.stock, { maize: 12400, tobacco: 1800, groundnuts: 900, chambo: 150 });
     addBuilding(state, 'hall', 45, 29, { progress: 0.45 });
   }
+  if (scenario === 'drought') {
+    Object.assign(state, { difficulty: 'drought', droughtRisk: 0.7, floodRisk: 0.05, money: 1200000 });
+    Object.assign(state.stock, { maize: 1800 });
+  }
+  if (scenario === 'floodplain') {
+    Object.assign(state, { difficulty: 'floodplain', droughtRisk: 0.05, floodRisk: 0.7 });
+  }
   for (const f of state.buildings) {
     if (f.type === 'field') Object.assign(f, { planted: true, growth: 0.35, care: 1, months: 1, offSeason: false, soil: Math.round(state.soil) });
   }
   refresh(state);
-  if (scenario === 'village') {
-    log(state, 'Welcome, Mfumu. Start with clean water and enough food', 'info', 'star');
+  if (villageStart) {
+    const intro = {
+      village: 'Welcome, Mfumu. Start with clean water and enough food',
+      drought: 'Drought Years: the rains are unreliable. Plant hardy crops and guard the granaries',
+      floodplain: 'River Floodplain: heavy rains will test your roads, bridges and grain stores',
+    }[scenario];
+    log(state, intro, scenario === 'village' ? 'info' : 'warn', 'star');
   } else {
     log(state, 'Tobacco bales in storage — auction opens in April', 'good', 'farm');
     log(state, 'Maize Mill fuel low', 'warn', 'fire');

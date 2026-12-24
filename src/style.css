@@ -115,6 +115,10 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
 .dialog .card b { font-size: 17px; }
 .dialog .scroll { max-height: 60vh; text-align: left; }
 .dialog ul { list-style: none; margin: 4px 0 12px; }
+.dialog .slots { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; text-align: left; }
+.dialog .slot { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: #0004; border: 1px solid #7a6446; border-radius: 5px; font-size: 12.5px; }
+.dialog .slot span { flex: 1; }
+.dialog .slot .act { margin: 0; padding: 3px 8px; font-size: 12px; }
 .dialog h4.now { color: #ffd580; }
 .dialog .buttons .act { flex: 0 1 auto; margin: 0 auto; }
 .log p { display: flex; align-items: center; gap: 8px; }

@@ -8,10 +8,12 @@ import { HUD } from './ui/hud.js';
 import { drawMinimap } from './ui/minimap.js';
 
 const SAVE_KEY = 'mmudzi-save';
+const SLOT_COUNT = 3;
+const slotKey = (n) => (n === 1 ? SAVE_KEY : `${SAVE_KEY}-${n}`);
 const MONTH_SECONDS = 20;
 
 let state = sim.createGame('centre');
-const ui = { speed: 1, mapMode: 'map', selection: null, placing: null, hover: null, tip: '', monthProgress: 0 };
+const ui = { speed: 1, mapMode: 'map', selection: null, placing: null, hover: null, tip: '', monthProgress: 0, slot: 1 };
 let started = false;
 let toast = { text: '', until: 0 };
 
@@ -30,19 +32,27 @@ const hud = new HUD(document.getElementById('hud'), { action, unlock: () => soun
 function storage(fn, fallback) {
   try { return fn(); } catch { return fallback; }
 }
-const hasSave = () => storage(() => Boolean(localStorage.getItem(SAVE_KEY)), false);
+const readSlot = (n) => storage(() => JSON.parse(localStorage.getItem(slotKey(n))), null);
+const hasSave = () => Array.from({ length: SLOT_COUNT }, (_, i) => i + 1)
+  .some((n) => storage(() => Boolean(localStorage.getItem(slotKey(n))), false));
+function slotSummary(n) {
+  const data = readSlot(n);
+  if (!data || typeof data.year !== 'number') return 'Empty';
+  return `Year ${data.year}, ${sim.fmt(data.pop)} people, Tier ${data.tier ?? 1}${data.difficulty && data.difficulty !== 'normal' ? ` · ${data.difficulty}` : ''}`;
+}
 
-function save(quiet) {
-  const ok = storage(() => (localStorage.setItem(SAVE_KEY, JSON.stringify(state)), true), false);
-  if (!quiet) notify(ok ? 'Game saved' : 'Saving is blocked in this browser');
+function save(quiet, slot = ui.slot) {
+  const ok = storage(() => (localStorage.setItem(slotKey(slot), JSON.stringify(state)), true), false);
+  if (!quiet) notify(ok ? `Game saved to slot ${slot}` : 'Saving is blocked in this browser');
 }
 
 function notify(text) {
   toast = { text, until: performance.now() + 2600 };
 }
 
-function begin(next) {
+function begin(next, slot = ui.slot) {
   state = next;
+  ui.slot = slot;
   started = true;
   Object.assign(ui, { speed: 1, selection: null, placing: null, monthProgress: 0 });
   hud.open = null;
@@ -70,18 +80,34 @@ function action(name, arg) {
   const [a, b] = String(arg ?? '').split(':');
   switch (name) {
     case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1)); break;
-    case 'load': {
-      const data = storage(() => JSON.parse(localStorage.getItem(SAVE_KEY)), null);
+    case 'load':
+    case 'loadSlot': {
+      const slot = Number(arg) || 1;
+      const data = readSlot(slot);
       const old = data?.version ?? 0;
       const migrated = sim.migrate(data);
       if (migrated) {
-        begin(migrated);
+        begin(migrated, slot);
         if (old < sim.SAVE_VERSION) notify(`Save upgraded from version ${old}`);
       } else notify('No compatible save found');
       break;
     }
-    case 'save': save(); hud.modal(null); break;
-    case 'menu': hud.showMenu(hasSave(), started); break;
+    case 'save':
+    case 'saveSlot': save(false, Number(arg) || ui.slot); hud.modal(null); break;
+    case 'menu': hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1))); break;
+    case 'export': {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mmudzi-year-${state.year}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('Save exported');
+      break;
+    }
+    case 'import': hud.$('#import').click(); break;
+    case 'dismissVictory': state.victoryShown = true; hud.modal(null); break;
     case 'log': hud.showLog(state); break;
     case 'ledger': hud.showLedger(state); break;
     case 'goals': hud.showGoals(state); break;
@@ -180,6 +206,22 @@ canvas.addEventListener('pointerup', (e) => {
   draw();
 });
 
+hud.$('#import').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const migrated = sim.migrate(JSON.parse(String(reader.result)));
+      if (!migrated) throw new Error('bad save');
+      begin(migrated);
+      notify('Save imported');
+    } catch { notify('That file is not a valid M’mudzi save'); }
+    e.target.value = '';
+  };
+  reader.readAsText(file);
+});
+
 const minimap = document.getElementById('minimap');
 minimap.addEventListener('click', (e) => {
   const r = minimap.getBoundingClientRect();
@@ -247,10 +289,13 @@ function frame(now) {
     ui.monthProgress = 0;
     const tier = state.tier;
     const year = state.year;
+    const achievements = state.achievements.length;
     sim.advanceMonth(state);
     refreshWorld();
     save(true);
-    if (state.tier > tier) { sound.cue('star'); hud.showGoals(state); }
+    if (state.won && !state.victoryShown) { state.victoryShown = true; sound.cue('star'); hud.showVictory(state); }
+    else if (state.tier > tier) { sound.cue('star'); hud.showGoals(state); }
+    else if (state.achievements.length > achievements) sound.cue('star');
     else if (state.year > year && state.showAnnualReport) hud.showAnnual(state, year);
     else if (state.log[0]?.level === 'bad') sound.cue('error');
   }
@@ -272,7 +317,7 @@ function frame(now) {
 
 refreshWorld();
 ui.selection = { id: state.buildings.find((b) => b.type === 'chigayo').id };
-hud.showMenu(hasSave(), false);
+hud.showMenu(hasSave(), false, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)));
 draw();
 requestAnimationFrame(frame);
 

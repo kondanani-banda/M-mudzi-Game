@@ -171,6 +171,8 @@ export const POLICY_OFFERS = {
     desc: 'Agricultural officers visit fields: +8% yields and better fertiliser use.' },
   grainBank: { name: 'Community Granary', cost: 900000, upkeep: 30000, tier: 1,
     desc: 'Shared storage management halves spoilage and cuts ADMARC maize prices by 10%.' },
+  insurance: { name: 'Crop Insurance Scheme', cost: 300000, upkeep: 60000, tier: 1,
+    desc: 'Payouts when drought or fall armyworm strikes, to keep families fed.' },
 };
 
 // In-place building upgrades; 35% of the old structure's value is salvaged.
