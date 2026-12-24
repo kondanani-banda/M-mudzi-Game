@@ -160,6 +160,25 @@ export const TIERS = [
 
 export const PAVE_COST = 9000000;
 
+// Service radius in map tiles; coverage falls off toward the edge.
+export const COVERAGE = {
+  well: 11, borehole: 14, solarpump: 18, kiosk: 24,
+  latrine: 11,
+  clinic: 16, hospital: 26,
+  school: 17, brickschool: 20, secondary: 24,
+  police: 16, hall: 14,
+  stalls: 12, market: 20,
+};
+
+export const SERVICE_GROUPS = {
+  water: ['well', 'borehole', 'solarpump', 'kiosk'],
+  sanitation: ['latrine'],
+  health: ['clinic', 'hospital'],
+  education: ['school', 'brickschool', 'secondary'],
+  security: ['police', 'hall'],
+  commerce: ['stalls', 'market', 'golosale', 'chigayo'],
+};
+
 export const SURNAMES = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe',
   'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo', 'Chikwawa', 'Nkhoma', 'Soko', 'Mchengautu'];
 

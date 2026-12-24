@@ -1,7 +1,7 @@
 // The 3D world: terrain, river, vegetation, buildings, weather and camera.
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
-import { BUILDINGS, ROAD_DEFS, isRainy } from '../sim/data.js';
+import { BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isRainy } from '../sim/data.js';
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
@@ -423,12 +423,32 @@ export class World {
     this.select = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 0.02, 1)), new THREE.LineBasicMaterial({ color: '#ffd75a', depthTest: false }));
     this.select.visible = false;
     this.select.renderOrder = 5;
-    this.scene.add(this.ghost, this.grid, this.select);
+    this.coverRing = new THREE.Mesh(new THREE.RingGeometry(0.982, 1, 64),
+      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
+    this.coverRing.rotation.x = -Math.PI / 2;
+    this.coverRing.visible = false;
+    this.ghostCover = false;
+    this.scene.add(this.ghost, this.grid, this.select, this.coverRing);
+  }
+
+  setCoverRing(type, cx, cz) {
+    const group = Object.entries(SERVICE_GROUPS).find(([, list]) => list.includes(type))?.[0];
+    const color = { water: '#4aa3e0', sanitation: '#b7d76a', health: '#e0574a',
+      education: '#8fdc5a', security: '#f0c53a', commerce: '#e3a84a' }[group] || '#4aa3e0';
+    this.coverRing.material.color.set(color);
+    this.coverRing.position.set(cx, 0.09, cz);
+    this.coverRing.scale.setScalar(COVERAGE[type]);
+    this.coverRing.visible = true;
   }
 
   showGhost(type, x, z, ok) {
     this.grid.visible = Boolean(type);
     this.ghost.visible = Boolean(type) && x !== null;
+    this.ghostCover = Boolean(type && x !== null && COVERAGE[type]);
+    if (this.ghostCover) {
+      const d = BUILDINGS[type];
+      this.setCoverRing(type, x + d.w / 2, z + d.h / 2);
+    } else this.coverRing.visible = false;
     if (!this.ghost.visible) return;
     const d = BUILDINGS[type] || ROAD_DEFS[type];
     this.ghost.scale.set(d.w, 1, d.h);
@@ -438,6 +458,10 @@ export class World {
 
   showSelection(b) {
     this.select.visible = Boolean(b);
+    if (b && COVERAGE[b.type]) {
+      const d = BUILDINGS[b.type];
+      this.setCoverRing(b.type, b.x + d.w / 2, b.z + d.h / 2);
+    } else if (!this.ghostCover) this.coverRing.visible = false;
     if (!b) return;
     const d = BUILDINGS[b.type];
     this.select.scale.set(d.w, 1, d.h);

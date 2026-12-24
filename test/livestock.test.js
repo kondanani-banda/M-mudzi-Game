@@ -12,10 +12,10 @@ test('herds breed when grazing is good and provide milk', () => {
   for (let i = 0; i < 6; i++) sim.advanceMonth(s);
   assert.ok(s.herd.cattle >= before.cattle && s.herd.goats > before.goats && s.herd.chickens > before.chickens,
     'herd should grow in good conditions');
-  const feed = sim.createGame('village');
-  feed.herd.cattle = 60;
-  const draw = (state) => state.pop * (state.month <= 2 ? 3 : 2) * 1.08;
-  assert.ok(draw(feed) < draw(s), 'milk reduces monthly grain demand');
+  const noMilk = sim.createGame('village');
+  noMilk.herd.cattle = 0;
+  sim.advanceMonth(noMilk);
+  assert.ok(s.stock.maize > noMilk.stock.maize, 'milk reduces monthly grain demand');
   assert.ok(s.herd.cattle === cattle || s.herd.cattle > cattle);
 });
 

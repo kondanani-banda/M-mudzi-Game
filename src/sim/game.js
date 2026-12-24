@@ -2,8 +2,8 @@
 // State is a plain JSON object so it can be saved and loaded directly.
 
 import {
-  BUILDINGS, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS,
-  SURNAMES, TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
+  BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS,
+  ROAD_DEFS, SERVICE_GROUPS, SURNAMES, TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
@@ -374,18 +374,95 @@ export function cancelConstruction(state) {
 
 // ---------------------------------------------------------------- Derived stats
 
+export function fieldNeed(state, b) {
+  const busyMonth = [10, 11, 0, 3].includes(state.month);
+  return (busyMonth ? BUILDINGS.field.workers * 1.4 : BUILDINGS.field.workers * 0.4)
+    * PLOUGH[state.plough].labor;
+}
+
 export function labour(state) {
   const workforce = Math.round(state.pop * 0.45);
-  const plough = PLOUGH[state.plough].labor;
-  const busyMonth = [10, 11, 0, 3].includes(state.month);
   let demand = 0;
+  let manual = 0;
   for (const b of done(state)) {
-    let w = BUILDINGS[b.type].workers || 0;
-    if (b.type === 'field') w = (busyMonth ? w * 1.4 : w * 0.4) * plough;
-    demand += w;
+    const need = b.type === 'field' ? fieldNeed(state, b) : (BUILDINGS[b.type].workers || 0);
+    demand += need;
+    if (b.manualStaff != null && need > 0) manual += Math.min(Math.ceil(need) + 4, Math.max(0, b.manualStaff));
   }
   const available = Math.max(0, workforce + state.ganyu * GANYU_GANG);
-  return { workforce, demand: Math.round(demand), available, ratio: demand ? Math.min(1, available / demand) : 1 };
+  return {
+    workforce, demand: Math.round(demand), available, manual: Math.round(manual),
+    ratio: demand ? Math.min(1, available / demand) : 1,
+    idle: Math.max(0, Math.round(available - Math.max(demand, manual))),
+  };
+}
+
+export function staffOf(state, b) {
+  const d = BUILDINGS[b.type];
+  if (!d.workers || b.progress < 1) return 0;
+  const need = b.type === 'field' ? fieldNeed(state, b) : d.workers;
+  if (b.manualStaff != null) return Math.min(Math.ceil(need) + 4, Math.max(0, b.manualStaff));
+  return Math.round(need * labour(state).ratio);
+}
+
+export function staffEfficiency(state, b) {
+  const d = BUILDINGS[b.type];
+  if (!d.workers || b.progress < 1) return 1;
+  const need = Math.max(0.1, b.type === 'field' ? fieldNeed(state, b) : d.workers);
+  return Math.min(1.5, staffOf(state, b) / need) * (state.staffRatio ?? 1);
+}
+
+export function setStaff(state, id, delta) {
+  const b = state.buildings.find((v) => v.id === id);
+  if (!b || b.progress < 1) return { ok: false, reason: 'Nothing to staff' };
+  const d = BUILDINGS[b.type];
+  if (!d.workers) return { ok: false, reason: 'This building needs no workers' };
+  const need = b.type === 'field' ? fieldNeed(state, b) : d.workers;
+  const cur = b.manualStaff != null ? b.manualStaff : Math.round(need * labour(state).ratio);
+  b.manualStaff = Math.max(0, Math.min(Math.ceil(need) + 4, cur + delta));
+  refresh(state);
+  return { ok: true };
+}
+
+export function autoStaff(state, id) {
+  const b = state.buildings.find((v) => v.id === id);
+  if (!b) return { ok: false, reason: 'Nothing there' };
+  b.manualStaff = null;
+  refresh(state);
+  return { ok: true };
+}
+
+// Local service supply in units of "one household's share" of the population.
+export function coverageAt(state, x, z, group) {
+  const types = SERVICE_GROUPS[group];
+  if (!types) return 0;
+  const lateDry = state.month >= 8 && state.month <= 9;
+  const homes = Math.max(1, countDone(state, 'hut') + countDone(state, 'brickhouse') + countDone(state, 'townblock'));
+  const perHome = Math.max(1, state.pop / homes);
+  let supply = 0;
+  for (const b of done(state)) {
+    if (!types.includes(b.type) || b.broken) continue;
+    const d = BUILDINGS[b.type], r = COVERAGE[b.type];
+    if (!r || (d.needsPower && !state.power)) continue;
+    const dist = Math.hypot(x - (b.x + d.w / 2), z - (b.z + d.h / 2));
+    if (dist > r) continue;
+    const falloff = 1 - 0.5 * (dist / r);
+    const cap = d.water ? d.water * (b.type === 'well' && lateDry ? 0.4 : 1)
+      : d.sanitation || d.health || (group === 'commerce' ? 140 : group === 'education' ? 130 : 110);
+    supply += cap * falloff;
+  }
+  return supply / perHome;
+}
+
+function localCoverage(state, group) {
+  const homes = done(state).filter((b) => BUILDINGS[b.type].housing);
+  if (!homes.length) return 0;
+  let served = 0;
+  for (const h of homes) {
+    const d = BUILDINGS[h.type];
+    served += Math.min(1, coverageAt(state, h.x + d.w / 2, h.z + d.h / 2, group));
+  }
+  return served / homes.length;
 }
 
 // Recomputes the indicators that depend only on the current buildings and stocks.
@@ -395,24 +472,32 @@ export function refresh(state) {
   const power = list.some((b) => b.type === 'solargrid');
   state.power = power;
   state.housing = list.reduce((s, b) => s + (BUILDINGS[b.type].housing || 0), 0);
+  const cov = {};
+  for (const group of Object.keys(SERVICE_GROUPS)) cov[group] = Math.round(localCoverage(state, group) * 100);
+  state.coverage = cov;
+  const l = labour(state);
+  state.staffRatio = l.manual > l.available ? l.available / l.manual : 1;
   const lateDry = state.month >= 8 && state.month <= 9;
   const waterCap = list.reduce((s, b) => {
     const d = BUILDINGS[b.type];
     if (!d.water || b.broken || (d.needsPower && !power)) return s;
     return s + d.water * (b.type === 'well' && lateDry ? 0.4 : 1);
   }, 0);
-  state.water = Math.round(clamp(30 + (waterCap / pop) * 100));
+  state.water = Math.round(clamp(30 + (waterCap / pop) * 100) * 0.65 + clamp(30 + cov.water * 0.7) * 0.35);
   const sanitation = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].sanitation || 0), 0) / pop);
   const care = Math.min(1, list.reduce((s, b) => s + (BUILDINGS[b.type].health || 0), 0) / pop);
   const has = (t) => list.some((b) => b.type === t);
-  const education = (has('school') || has('brickschool') ? 0.6 : 0) + (has('secondary') ? 0.4 : 0);
-  state.health = Math.round(clamp(20 + state.water * 0.32 + care * 25 + sanitation * 15 + (state.drive > 0 ? 8 : 0)
-    - (isRainy(state.month) ? 6 : 0) - state.hunger * 40));
+  const education = ((has('school') || has('brickschool') ? 0.6 : 0) + (has('secondary') ? 0.4 : 0)) * 0.5
+    + (cov.education / 100) * 0.5;
+  state.health = Math.round(clamp(20 + state.water * 0.32
+    + (care * 0.65 + (cov.health / 100) * 0.35) * 25
+    + (sanitation * 0.65 + (cov.sanitation / 100) * 0.35) * 15
+    + (state.drive > 0 ? 8 : 0) - (isRainy(state.month) ? 6 : 0) - state.hunger * 40));
   const milled = has('chigayo') && (power || state.fuel > 0);
-  state.foodHappiness = Math.round(clamp((1 - state.hunger) * 80 + (milled ? 15 : 0) + (has('stalls') || has('market') ? 5 : 0)));
+  state.foodHappiness = Math.round(clamp((1 - state.hunger) * 80 + (milled ? 15 : 0) + (cov.commerce >= 20 ? 5 : 0)));
   state.education = Math.round(education * 100);
   state.happiness = Math.round(clamp(state.foodHappiness * 0.45 + state.water * 0.2 + state.health * 0.2
-    + education * 10 + (has('police') ? 4 : 0) + (has('hall') ? 3 : 0)
+    + education * 10 + (cov.security / 100) * 7
     + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
   state.storage = 8000 + list.reduce((s, b) => s + (BUILDINGS[b.type].storage || 0), 0);
   return state;
@@ -689,7 +774,7 @@ function farm(state, ratio) {
     }
     if (!f.planted) continue;
     f.months += 1;
-    f.care += ratio;
+    f.care += staffEfficiency(state, f);
     f.growth = Math.min(1, f.growth + 0.2);
     if (f.fertilise && !f.fertilised && state.fertiliser >= BAGS_PER_FIELD && f.months <= 3) {
       state.fertiliser -= BAGS_PER_FIELD;
@@ -752,7 +837,8 @@ function economy(state, ratio) {
   for (const b of done(state)) {
     const d = BUILDINGS[b.type];
     upkeep += d.upkeep || 0;
-    let earn = (d.income || 0) * ratio * (0.6 + state.happiness / 250);
+    const staff = d.workers ? staffEfficiency(state, b) : ratio;
+    let earn = (d.income || 0) * staff * (0.6 + state.happiness / 250);
     b.profit = 0;
     if (b.type === 'kraal') {
       const h = state.herd;
@@ -768,12 +854,12 @@ function economy(state, ratio) {
       }
     }
     if (b.type === 'fishery') {
-      const catchKg = Math.round(350 * ratio * (rainy ? 0.7 : 1));
+      const catchKg = Math.round(350 * staff * (rainy ? 0.7 : 1));
       addStock(state, 'chambo', catchKg);
     }
     if (b.type === 'kiln' && !rainy) {
       if (state.forest > 5) {
-        state.bricks += Math.round(8000 * ratio);
+        state.bricks += Math.round(8000 * staff);
         state.forest = clamp(state.forest - 0.9);
       }
     }
@@ -988,7 +1074,7 @@ function baseState(seed) {
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
     harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
     herd: { cattle: 10, goats: 24, chickens: 50 },
-    families: [], migration: 0, emigration: 0, remittances: 0,
+    families: [], migration: 0, emigration: 0, remittances: 0, coverage: {}, staffRatio: 1,
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
@@ -1026,7 +1112,7 @@ export function migrate(data) {
 const VILLAGE = [
   ['hut', 8, 16], ['hut', 13, 16], ['hut', 8, 22], ['hut', 19, 17], ['hut', 14, 30],
   ['field', 2, 27, 'maize'], ['field', 3, 35, 'maize'], ['field', 22, 9, 'groundnuts'],
-  ['crib', 19, 28], ['well', 23, 37], ['stalls', 30, 23],
+  ['crib', 19, 28], ['well', 17, 27], ['stalls', 30, 23],
 ];
 
 const TRADING_CENTRE = [
@@ -1037,7 +1123,7 @@ const TRADING_CENTRE = [
   ['field', 2, 27, 'maize'], ['field', 3, 35, 'maize'], ['field', 13, 8, 'maize'], ['field', 22, 4, 'maize'],
   ['field', 29, 4, 'tobacco'], ['field', 49, 30, 'tobacco'], ['field', 11, 35, 'groundnuts'],
   ['field', 49, 23, 'maize'],
-  ['crib', 19, 28], ['crib', 23, 29], ['borehole', 22, 37], ['borehole', 15, 27], ['latrine', 11, 19],
+  ['crib', 19, 28], ['crib', 23, 29], ['borehole', 22, 37], ['borehole', 15, 27], ['borehole', 36, 31], ['latrine', 11, 19], ['latrine', 49, 35],
   ['golosale', 26, 18], ['tailor', 30, 18], ['bikeshop', 34, 18], ['depot', 38, 19],
   ['stalls', 29, 23], ['chigayo', 28, 34], ['kiln', 40, 14], ['clinic', 36, 14],
   ['school', 39, 30], ['woodlot', 45, 34], ['kraal', 15, 2],

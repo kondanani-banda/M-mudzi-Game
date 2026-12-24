@@ -1,5 +1,8 @@
-import { BUILDINGS, isRainy } from '../sim/data.js';
+import { BUILDINGS, COVERAGE, SERVICE_GROUPS, isRainy } from '../sim/data.js';
 import { HILL, MAP_H, MAP_W, RIVER, ROADS, distToPolyline } from '../sim/map.js';
+
+const SERVICE_COLOR = { water: '#4aa3e0', sanitation: '#b7d76a', health: '#e0574a',
+  education: '#8fdc5a', security: '#f0c53a', commerce: '#e3a84a' };
 
 const COLORS = { housing: '#e0b46a', farming: '#7fae36', water: '#66c4ff', commerce: '#e2563c', services: '#f4f1e8' };
 const hash = (x, z) => {
@@ -87,6 +90,38 @@ export function drawMinimap(canvas, state, view, mode) {
       g.strokeRect(b.x + 0.2, b.z + 0.2, d.w - 0.4, d.h - 0.4);
     }
   }
+  if (mode === 'coverage') {
+    // AoE-style service radii: see which compounds are actually reached.
+    const groups = Object.entries(SERVICE_GROUPS);
+    for (const b of state.buildings) {
+      if (b.progress < 1 || b.broken || !COVERAGE[b.type]) continue;
+      const group = groups.find(([, types]) => types.includes(b.type))?.[0];
+      if (!group) continue;
+      const d = BUILDINGS[b.type], r = COVERAGE[b.type];
+      g.fillStyle = SERVICE_COLOR[group] + '22';
+      g.strokeStyle = SERVICE_COLOR[group] + 'aa';
+      g.lineWidth = 0.25;
+      g.beginPath();
+      g.arc(b.x + d.w / 2, b.z + d.h / 2, r, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+    g.fillStyle = '#ff4a3a';
+    for (const h of state.buildings) {
+      if (!BUILDINGS[h.type].housing) continue;
+      const d = BUILDINGS[h.type];
+      const x = h.x + d.w / 2, z = h.z + d.h / 2;
+      let water = 0;
+      for (const b of state.buildings) {
+        if (!SERVICE_GROUPS.water.includes(b.type) || b.progress < 1 || b.broken || !COVERAGE[b.type]) continue;
+        const bd = BUILDINGS[b.type];
+        if (Math.hypot(x - (b.x + bd.w / 2), z - (b.z + bd.h / 2)) <= COVERAGE[b.type]) water += bd.water || 0;
+      }
+      const homes = Math.max(1, state.buildings.filter((b) => b.progress >= 1 && BUILDINGS[b.type].housing).length);
+      if (water < state.pop / homes) g.fillRect(x - 0.4, z - 0.4, 0.8, 0.8);
+    }
+  }
+
   if (view.length === 4) {
     g.strokeStyle = 'rgba(255,255,255,0.85)';
     g.lineWidth = 0.35;

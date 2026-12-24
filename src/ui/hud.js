@@ -1,7 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
-  BUILDINGS, CATEGORIES, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PLOUGH, POLICY_OFFERS,
-  ROAD_DEFS, SEASON_LABEL, TIERS, TRANSPORT, PAVE_COST, isAuctionOpen, isLean, isRainy,
+  BUILDINGS, CATEGORIES, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PLOUGH, POLICY_OFFERS,
+  ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TIERS, TRANSPORT, PAVE_COST, isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
@@ -125,6 +125,9 @@ const PANELS = {
   community: (s) => {
     const l = sim.labour(s);
     return ['Community & Ganyu Labour', `<div class="row"><span>Workforce</span><b>${l.available} (need ${l.demand})</b></div>
+      <div class="row"><span>Idle / manual</span><b>${l.idle} idle · ${l.manual} manually assigned</b></div>
+      <p class="dim">Select any building or field to assign workers (+ up to 150% output, − to free hands). "Auto" shares the workforce evenly.</p>
+      <div class="row"><span>Homes in service range</span><b>Water ${s.coverage?.water ?? 0}% · Health ${s.coverage?.health ?? 0}% · School ${s.coverage?.education ?? 0}% · Safety ${s.coverage?.security ?? 0}%</b></div>
       <div class="row"><span>Ganyu gangs</span><b>${s.ganyu > 0 ? `${s.ganyu} hired` : s.ganyu < 0 ? `${-s.ganyu} working away` : 'none'}</b></div>
       <div class="buttons">${btn('ganyu', 'Hire 40 (MK 90k/mo)', { arg: 1, off: s.ganyu >= 5 })}${btn('ganyu', 'Send 40 out (+MK 75k/mo)', { arg: -1, off: s.ganyu <= -3 })}</div>
       <p class="dim">Remittances from workers away: MK ${fmt(s.remittances || 0)}/mo · ${s.emigration ? `${fmt(s.emigration)} total emigrants` : 'no one has left yet'}.</p><hr>
@@ -218,6 +221,24 @@ for (const cat of Object.keys(CATEGORIES)) {
   PANELS[cat] = (s) => [CATEGORIES[cat], `<div class="cards">${Object.keys(BUILDINGS).filter((t) => BUILDINGS[t].cat === cat).map((t) => buildCard(s, t)).join('')}</div>`];
 }
 
+function staffControls(state, b) {
+  const need = b.type === 'field' ? sim.fieldNeed(state, b) : BUILDINGS[b.type].workers;
+  if (!need || b.progress < 1) return '';
+  const staffed = sim.staffOf(state, b);
+  const eff = Math.round(sim.staffEfficiency(state, b) * 100);
+  return `<div class="row"><span>Workers:</span><b class="${eff >= 100 ? 'up' : eff < 70 ? 'down' : ''}">${staffed}/${Math.ceil(need)} · ${eff}% output</b></div>
+    <div class="buttons">${btn('staff', '− 1 worker', { arg: `${b.id}:-1`, off: staffed <= 0 })}
+    ${btn('staff', '+ 1 worker', { arg: `${b.id}:1` })}
+    ${btn('autoStaff', 'Auto', { arg: b.id, off: b.manualStaff == null })}</div>`;
+}
+
+function coverageInfo(state, b) {
+  const r = COVERAGE[b.type];
+  if (!r || b.progress < 1 || b.broken) return '';
+  const group = Object.entries(SERVICE_GROUPS).find(([, t]) => t.includes(b.type))?.[0];
+  return `<div class="row"><span>Service radius:</span><b>${r} tiles · ${state.coverage?.[group] ?? 0}% of homes</b></div>`;
+}
+
 function inspector(state, selection) {
   if (selection.villager) {
     const v = selection.villager;
@@ -239,7 +260,7 @@ function inspector(state, selection) {
   else {
     const noFuel = b.type === 'chigayo' && !state.power && state.fuel <= 0;
     body += row('Status', noFuel ? 'Out of fuel' : 'Operational', noFuel ? 'down' : 'up');
-    if (d.workers && b.type !== 'field') body += row('Workers', `${Math.round(d.workers * l.ratio)}/${d.workers}`);
+    body += staffControls(state, b) + coverageInfo(state, b);
     if (b.type === 'chigayo') body += row('Milling Capacity', '850kg/day') + row('Fuel', state.power ? 'Solar grid' : `${fmt(state.fuel)} L diesel`);
     if (d.income) body += row('Profit', `MK ${fmt((b.profit ?? d.income) / 4)}/week`, 'up');
     if (d.housing) body += row('Residents', `up to ${d.housing}`);
@@ -256,6 +277,7 @@ function inspector(state, selection) {
       + row('Fertilizer', b.fallow ? 'Paused' : b.fertilised ? 'Applied' : b.fertilise ? 'Planned' : 'None')
       + `<label>Plant <select data-action="crop" data-arg="${b.id}" ${locked ? 'disabled' : ''}>${Object.entries(CROPS).map(([k, c]) => `<option value="${k}" ${k === b.crop ? 'selected' : ''}>${c.name}</option>`).join('')}</select></label>`
       + (locked ? `<p class="dim">${b.fallow ? 'End fallow to sow again.' : 'Change crops at planting time (Nov–Dec).'}</p>` : '')
+      + staffControls(state, b)
       + btn('fertToggle', b.fertilise ? 'Stop fertilising this field' : 'Fertilise this field', { arg: b.id, off: b.fallow })
       + btn('fallow', b.fallow ? 'End fallow' : 'Rest field (fallow)', { arg: b.id });
   }
@@ -302,7 +324,7 @@ export class HUD {
       <button id="objective" data-action="goals"></button>
       <aside id="alerts"></aside>
       <aside id="mapbox"><canvas id="minimap" width="280" height="220"></canvas><span class="north">▲<br>N</span>
-        <div class="modes">${[['map', 'Map'], ['soil', 'Soil'], ['forest', 'Forest']].map(([k, n]) => `<button data-action="mapMode" data-arg="${k}">${n}</button>`).join('')}</div></aside>
+        <div class="modes">${[['map', 'Map'], ['soil', 'Soil'], ['forest', 'Forest'], ['coverage', 'Cover']].map(([k, n]) => `<button data-action="mapMode" data-arg="${k}">${n}</button>`).join('')}</div></aside>
       <section id="panel" class="box" hidden></section>
       <section id="inspect" class="box" hidden></section>
       <div id="tip" hidden></div>
@@ -350,7 +372,7 @@ export class HUD {
       stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`, `Balance · last month +MK ${fmt(state.lastIncome)} / −MK ${fmt(state.lastUpkeep)}`),
       stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (total store ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg)`),
       stat('hourglass', `<span class="${runwayTone}">${runway.months} mo</span>`, `Grain runway: ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
-      stat('water', `${state.water}%`, 'Clean water access'),
+      stat('water', `${state.water}%`, `Clean water access · ${state.coverage?.water ?? 0}% of homes within a borehole/well radius`),
       stat('sprout', `${Math.round(state.soil)}%`, 'Soil fertility'),
       stat('health', `${state.health}%`, 'Health index'),
       stat('food', `${state.foodHappiness}%`, 'Food happiness'),
@@ -389,6 +411,9 @@ export class HUD {
     if (state.pop >= state.housing) add('house', 'Housing is full', 'warn', 'open', 'housing');
     if (l.ratio < 0.8) add('community', 'Labour shortage', 'warn', 'open', 'community');
     if (state.water < 60) add('water', 'Clean water is scarce', 'warn', 'open', 'water');
+    if ((state.coverage?.water ?? 100) < 55) add('water', 'Remote compounds lack water', 'warn', 'open', 'water');
+    if ((state.coverage?.health ?? 100) < 30 && state.pop > 400) add('clinic', 'Build a clinic within reach of homes', 'warn', 'open', 'services');
+    if (l.idle > 40) add('community', `${l.idle} workers idle — assign or send out`, 'info', 'open', 'community');
     if (state.drought) add('fire', 'Dry spell hurting crops', 'bad', 'open', 'irrigation');
     if (state.forest < 35 && !isRainy(state.month) && (state.herd.cattle + state.herd.goats) > 0) {
       add('farm', 'Livestock need fodder', 'warn', 'open', 'livestock');

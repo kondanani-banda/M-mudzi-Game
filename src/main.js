@@ -60,6 +60,7 @@ function begin(next, slot = ui.slot) {
   Object.assign(ui, { speed: 1, selection: null, placing: null, removing: null, monthProgress: 0, undo: [] });
   hud.open = null;
   hud.modal(null);
+  sim.refresh(state);
   world.clear();
   agents.reset();
   world.resetCamera();
@@ -71,7 +72,7 @@ function refreshWorld() {
   agents.sync(state);
 }
 
-const UNDOABLE = new Set(['demolish', 'upgrade', 'crop', 'fallow', 'fertToggle']);
+const UNDOABLE = new Set(['demolish', 'upgrade', 'crop', 'fallow', 'fertToggle', 'staff', 'autoStaff']);
 const snapshot = () => {
   ui.undo.push(JSON.stringify(state));
   if (ui.undo.length > 8) ui.undo.shift();
@@ -179,6 +180,8 @@ function action(name, arg) {
     case 'demolish': attempt(sim.demolish(state, Number(arg))); ui.selection = null; break;
     case 'crop': attempt(sim.setCrop(state, Number(a), b)); break;
     case 'fallow': attempt(sim.toggleFallow(state, Number(arg))); break;
+    case 'staff': attempt(sim.setStaff(state, Number(a), Number(b))); break;
+    case 'autoStaff': attempt(sim.autoStaff(state, Number(arg))); break;
     case 'fertToggle': {
       const f = state.buildings.find((x) => x.id === Number(arg));
       if (f) f.fertilise = !f.fertilise;
