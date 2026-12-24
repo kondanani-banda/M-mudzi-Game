@@ -1,7 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
   BUILDINGS, CATEGORIES, CROPS, ENERGY, GOODS, MONTHS, PLOUGH, SEASON_LABEL, TIERS, TRANSPORT,
-  PAVE_COST, isAuctionOpen,
+  PAVE_COST, isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
@@ -29,6 +29,42 @@ const MENU = [
 
 const btn = (action, label, { arg = '', off = false, cls = '' } = {}) =>
   `<button class="act ${cls}" data-action="${action}" data-arg="${arg}" ${off ? 'disabled' : ''}>${label}</button>`;
+
+// A compact 12-month seasonal guide embedded in the top bar.
+function seasonBar(state) {
+  const tag = (m) => {
+    const marks = [];
+    if (m === 10 || m === 11) marks.push('Plant');
+    if (isLean(m)) marks.push('Lean');
+    if (m === 3) marks.push('Harvest');
+    if (isAuctionOpen(m)) marks.push('Auction');
+    if (m === 9) marks.push('FISP');
+    return marks.length ? marks.join(' · ') : SEASON_LABEL[m];
+  };
+  return MONTHS.map((name, m) => {
+    const cls = [isLean(m) ? 'lean' : isRainy(m) ? 'wet' : 'dry', m === state.month ? 'now' : ''].join(' ');
+    return `<span class="${cls}" title="${name}: ${tag(m)}">${name.slice(0, 3)}${m === 3 ? ' ✦' : ''}${m === 10 ? ' ●' : ''}</span>`;
+  }).join('');
+}
+
+// Inline SVG line chart for the village ledger.
+function chart(rows, series, { height = 100, unit = '' } = {}) {
+  if (rows.length < 2) return '<p class="dim">Data appears after the first month.</p>';
+  const w = 460;
+  const pad = 8;
+  const all = series.flatMap((s) => rows.map((r) => s.value(r)));
+  const lo = Math.min(...all, 0);
+  const hi = Math.max(...all, 1) * 1.08;
+  const x = (i) => pad + (i / (rows.length - 1)) * (w - 2 * pad);
+  const y = (v) => height - pad - ((v - lo) / (hi - lo || 1)) * (height - 2 * pad);
+  const last = rows[rows.length - 1];
+  const lines = series.map((s) => {
+    const pts = rows.map((r, i) => `${x(i).toFixed(1)},${y(s.value(r)).toFixed(1)}`).join(' ');
+    return `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+  }).join('');
+  const legend = series.map((s) => `<span><i style="background:${s.color}"></i>${s.label}: <b>${fmt(s.value(last))}${unit}</b></span>`).join('');
+  return `<svg class="chart" viewBox="0 0 ${w} ${height}" preserveAspectRatio="none">${lines}</svg><div class="legend">${legend}</div>`;
+}
 
 function buildCard(state, type) {
   const d = BUILDINGS[type];
@@ -156,7 +192,8 @@ export class HUD {
     root.innerHTML = `
       <header id="top">
         <div id="stats"></div>
-        <div class="corner"><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Menu">${ICONS.gear}</button></div>
+        <div class="corner"><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Menu">${ICONS.gear}</button></div>
+        <div id="seasonbar"></div>
       </header>
       <div id="speed">
         <button data-action="speed" data-arg="0" title="Pause (Space)">${ICONS.pause}</button>
@@ -200,11 +237,14 @@ export class HUD {
     const stat = (icon, value, title) => `<div class="stat" title="${title}">${ICONS[icon]}<span>${value}</span></div>`;
     const delta = state.popDelta >= 0 ? `<span class="up">(+${state.popDelta})</span>` : `<span class="down">(${state.popDelta})</span>`;
     const l = sim.labour(state);
+    const runway = sim.grainRunway(state);
+    const runwayTone = runway.months < 2 ? 'down' : runway.months < 4 ? 'warn' : 'up';
     this.set('#stats', [
       stat('calendar', `Year ${state.year}, ${MONTHS[state.month]} (${SEASON_LABEL[state.month]})`, 'Game calendar'),
       stat('people', `${fmt(state.pop)} ${delta}`, `Population · workforce ${l.available}, ${l.demand} jobs · housing ${state.housing}`),
       stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`, `Balance · last month +MK ${fmt(state.lastIncome)} / −MK ${fmt(state.lastUpkeep)}`),
-      stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (storage ${fmt(state.storage)} kg)`),
+      stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (total store ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg)`),
+      stat('hourglass', `<span class="${runwayTone}">${runway.months} mo</span>`, `Grain runway: ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
       stat('water', `${state.water}%`, 'Clean water access'),
       stat('sprout', `${Math.round(state.soil)}%`, 'Soil fertility'),
       stat('health', `${state.health}%`, 'Health index'),
@@ -214,6 +254,8 @@ export class HUD {
       `<div class="stat policy">${ICONS.bag}<span>${isAuctionOpen(state.month) ? 'Auction: <b class="up">Open</b>' : `Subsidy: <b class="${state.vouchers ? 'up' : 'down'}">${state.vouchers ? 'Active' : 'Used up'}</b>`}</span></div>`,
       FLAG,
     ].join(''));
+
+    this.set('#seasonbar', seasonBar(state));
 
     // The bar wraps on narrow screens; keep the panels below it.
     const height = this.$('#top').offsetHeight;
@@ -229,7 +271,8 @@ export class HUD {
     const alerts = [];
     const add = (icon, text, tone, action = 'open', arg = '') => alerts.push(`<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${text}</span></button>`);
     if (state.hunger > 0.05) add('food', 'Njala! Buy maize now', 'bad', 'open', 'maize');
-    else if (state.stock.maize < state.pop * 6) add('food', 'Grain stores running low', 'warn', 'open', 'maize');
+    else if (runway.months <= 2) add('hourglass', `Grain for only ${runway.months} months`, 'bad', 'open', 'maize');
+    else if (runway.months <= 4 || state.stock.maize < state.pop * 6) add('food', 'Grain stores running low', 'warn', 'open', 'maize');
     if (state.month === 9) add('rain', 'Rainy season arriving soon', 'info', 'open', 'fisp');
     if (state.month === 10) add('rain', 'Planting season: rains are here', 'info', 'open', 'fisp');
     if (state.buildings.some((b) => b.type === 'chigayo' && b.progress >= 1) && !state.power && state.fuel < sim.MILL_FUEL) add('fire', 'Maize Mill fuel low', 'warn', 'open', 'energy');
@@ -283,6 +326,43 @@ export class HUD {
       const list = tier === state.tier ? sim.milestones(state) : t.milestones.map((m) => ({ ...m, done: tier < state.tier }));
       return `<h4 class="${tier === state.tier ? 'now' : ''}">Tier ${tier}: ${t.name}</h4><ul>${list.map((m) => `<li class="${m.done ? 'up' : ''}">${m.done ? '✔' : '○'} ${m.label}</li>`).join('')}</ul>`;
     }).join('')}</div><div class="buttons">${btn('closeModal', 'Close')}</div>`);
+  }
+
+  showLedger(state) {
+    const rows = state.history;
+    const charts = [
+      ['Population', [['Residents', '#8fdc5a', (r) => r.pop], ['Housing', '#e8b84b', () => state.housing]]],
+      ['Grain & Stores', [['Maize kg', '#f0c53a', (r) => r.maize], ['Capacity kg', '#9ab8c8', (r) => r.storage]]],
+      ['Money', [['Balance MK', '#e9b93f', (r) => r.money], ['Debt MK', '#ff7a66', (r) => r.debt]]],
+      ['Land & People', [['Soil %', '#8bc34a', (r) => r.soil], ['Forest %', '#5da0d0', (r) => r.forest], ['Health %', '#e0574a', (r) => r.health]]],
+    ].map(([title, series]) => `<h4>${title}</h4>${chart(rows, series.map(([label, color, value]) => ({ label, color, value })))}`).join('');
+
+    const years = new Map();
+    for (const r of rows) if (r.month === 11 || r === rows[rows.length - 1]) years.set(r.year, r);
+    const table = years.size ? `<h4>Year by year</h4><div class="scroll ledger-table"><table>
+      <tr><th>Year</th><th>Pop</th><th>Balance</th><th>Maize</th><th>Soil</th><th>Forest</th></tr>
+      ${[...years.values()].map((r) => `<tr><td>${r.year}</td><td>${fmt(r.pop)}</td><td>MK ${fmt(r.money)}</td><td>${fmt(r.maize)} kg</td><td>${r.soil}%</td><td>${r.forest}%</td></tr>`).join('')}
+      </table></div>` : '';
+    this.modal(`<h2>Village Ledger</h2><div class="scroll">${charts}${table}</div>
+      <div class="buttons">${btn('closeModal', 'Close')}</div>`);
+  }
+
+  showAnnual(state, year) {
+    const rows = state.history.filter((r) => r.year === year);
+    const last = rows[rows.length - 1];
+    const first = rows[0] || last;
+    if (!last) return;
+    const popChange = last.pop - (first?.pop ?? last.pop);
+    const income = rows.reduce((s, r) => s + (r.income || 0), 0);
+    const upkeep = rows.reduce((s, r) => s + (r.upkeep || 0), 0);
+    this.modal(`<h2>Year ${year} in Review</h2>
+      <p class="sub">${TIERS[state.tier - 1].name}</p>
+      <div class="row"><span>Population</span><b>${fmt(last.pop)} (${popChange >= 0 ? '+' : ''}${fmt(popChange)})</b></div>
+      <div class="row"><span>Treasury</span><b>MK ${fmt(last.money)}</b></div>
+      <div class="row"><span>Income / costs</span><b>MK ${fmt(income)} / MK ${fmt(upkeep)}</b></div>
+      <div class="row"><span>Maize in store</span><b>${fmt(last.maize)} kg (${sim.grainRunway(state).months} months)</b></div>
+      <div class="row"><span>Soil / Forest</span><b>${last.soil}% / ${last.forest}%</b></div>
+      <div class="buttons">${btn('closeModal', 'Continue')}${btn('annualToggle', 'Hide yearly reports')}</div>`);
   }
 
   showMenu(hasSave, inGame) {

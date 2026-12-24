@@ -192,6 +192,25 @@ export function storageLossRate(state) {
   return isRainy(state.month) ? base * 1.5 : base;
 }
 
+// How many months the current stores can feed the village at current population,
+// assuming no further harvests. Fish can stand in for twice their weight in maize.
+export function grainRunway(state) {
+  const waste = countDone(state, 'chigayo') ? 1.08 : 1;
+  const loss = storageLossRate(state);
+  const draw = (m) => Math.round(Math.max(1, state.pop) * (isLean(m) ? 3 : 2) * waste);
+  let stock = state.stock.maize + state.stock.chambo * 2;
+  let months = 0;
+  for (let i = 0; i < 24; i++) {
+    const m = (state.month + i) % 12;
+    if (stock < draw(m)) break;
+    stock = (stock - draw(m)) * (1 - loss);
+    months += 1;
+  }
+  const planted = done(state).some((b) => b.type === 'field' && b.planted);
+  const toHarvest = state.month <= 3 ? 3 - state.month : 15 - state.month;
+  return { months, draw: draw(state.month), toHarvest, planted };
+}
+
 export function salePrice(state, good) {
   let p = GOODS[good].price * state.prices[good] * TRANSPORT[state.transport].bonus;
   if (countDone(state, 'market')) p *= 1.08;
@@ -549,6 +568,14 @@ export function advanceMonth(state) {
   refresh(state);
   checkProgress(state);
   log(state, `${MONTHS[state.month]}: income MK ${fmt(state.lastIncome)}, costs MK ${fmt(state.lastUpkeep)}`, 'quiet', 'money');
+  state.history.push({
+    year: state.year, month: state.month, pop: state.pop, money: Math.round(state.money),
+    debt: Math.round(state.debt), maize: Math.round(state.stock.maize), storage: Math.round(state.storage),
+    soil: Math.round(state.soil), forest: Math.round(state.forest), health: state.health,
+    happiness: state.happiness, water: state.water, hunger: Math.round(state.hunger * 100),
+    income: state.lastIncome, upkeep: state.lastUpkeep, tier: state.tier,
+  });
+  if (state.history.length > 240) state.history.shift();
   return state;
 }
 

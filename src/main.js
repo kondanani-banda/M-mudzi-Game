@@ -78,7 +78,9 @@ function action(name, arg) {
     case 'save': save(); hud.modal(null); break;
     case 'menu': hud.showMenu(hasSave(), started); break;
     case 'log': hud.showLog(state); break;
+    case 'ledger': hud.showLedger(state); break;
     case 'goals': hud.showGoals(state); break;
+    case 'annualToggle': state.showAnnualReport = false; hud.modal(null); break;
     case 'closeModal': started = true; hud.modal(null); break;
     case 'speed': ui.speed = Number(arg); break;
     case 'mapMode': ui.mapMode = arg; break;
@@ -225,10 +227,12 @@ function frame(now) {
   if (ui.monthProgress >= 1) {
     ui.monthProgress = 0;
     const tier = state.tier;
+    const year = state.year;
     sim.advanceMonth(state);
     refreshWorld();
     save(true);
     if (state.tier > tier) hud.showGoals(state);
+    else if (state.year > year && state.showAnnualReport) hud.showAnnual(state, year);
   }
   // Before the first choice the village idles gently behind the menu.
   const lively = started ? (ui.speed === 0 ? 0 : 1 + (ui.speed - 1) * 0.35) : 0.6;
