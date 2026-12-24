@@ -137,8 +137,9 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
 }
 @media (max-width: 1000px) {
   #objective { top: calc(var(--top) + 34px); max-width: 96vw; font-size: 12px; }
-  #mapbox { width: 120px; top: calc(var(--top) + 82px); }
-  .modes { display: none; }
+  #mapbox { width: 132px; top: calc(var(--top) + 82px); }
+  .modes { flex-wrap: wrap; }
+  .modes button { flex: 1 1 45%; min-height: 30px; }
   #alerts { top: calc(var(--top) + 82px); font-size: 12px; max-width: 55vw; }
   #menu { left: 0; right: 0; transform: none; justify-content: flex-start; }
   #inspect { left: 8px; right: auto; }
@@ -195,3 +196,110 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   outline: 1px solid rgb(255 217 160 / 60%);
   color: #ffd9a0;
 }
+
+/* ---- Simple interface: five numbers, one next step, nine friendly buttons ----
+   The Full interface is always one tap away ("More" or Settings → Interface). */
+#hud[data-mode='simple'] .stat.advanced,
+#hud[data-mode='simple'] #menu,
+#hud[data-mode='full'] #quick { display: none; }
+
+#objective .hint-go {
+  color: #ffd580;
+  font-size: 11px;
+  text-decoration: underline;
+  padding: 0 2px;
+}
+#quick {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 6px;
+  background: linear-gradient(rgba(62, 49, 36, 0.96), rgba(42, 32, 23, 0.98));
+  border-top: 1px solid #8a7252;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#quick::-webkit-scrollbar { display: none; }
+#quick button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 62px;
+  min-height: 48px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+#quick button svg { width: 24px; height: 24px; }
+#quick button:hover, #quick button.on { background: #ffffff1c; }
+#quick button.more { color: #ffd580; background: #ffffff10; }
+
+#placement {
+  position: absolute;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: linear-gradient(rgba(62, 49, 36, 0.97), rgba(42, 32, 23, 0.97));
+  border: 1px solid #ffd75a88;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
+  z-index: 6;
+  white-space: nowrap;
+}
+#placement[hidden] { display: none; }
+#placement span { color: #ffd580; font-weight: bold; margin-right: 4px; }
+#placement .act { margin: 0; padding: 5px 10px; font-size: 12px; }
+#placement .act.cancel { background: #6e2e26; border-color: #a8544a; }
+#hud[data-mode='simple'] #placement { bottom: 66px; }
+#panel, #tip { bottom: 128px; }
+#hud[data-mode='simple'] #panel, #hud[data-mode='simple'] #tip { bottom: 118px; }
+#inspect { bottom: 128px; }
+#hud[data-mode='simple'] #inspect { bottom: 118px; }
+#cam { bottom: 76px; }
+
+/* Opening / settings dialog clarity. */
+.setup { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 20px; margin: 10px 0 6px; }
+.setup > div { display: flex; align-items: center; gap: 5px; }
+.setup span { color: #d5c9b1; font-size: 12px; margin-right: 3px; }
+.setup .act { padding: 4px 12px; margin: 0; font-size: 12px; }
+.card.primary, .act.primary { border-color: #ffd75a; background: #5b4728; }
+.card.primary em { color: #ffd580; font-size: 11px; margin-top: 2px; }
+.act.primary { font-weight: bold; }
+.more-starts { margin: 10px 0; text-align: center; font-size: 12px; color: #d5c9b1; }
+.more-starts summary { cursor: pointer; padding: 4px; }
+.primer { background: #0004; border: 1px solid #7a6446; border-radius: 6px; padding: 10px 14px; margin: 10px 0; text-align: left; }
+.primer b { color: #ffd580; }
+.primer p { font-size: 13px; color: #e6dcc8; }
+.help ul { text-align: left; margin: 6px 0 12px; padding-left: 18px; list-style: disc; }
+.help li { margin: 4px 0; font-size: 13px; }
+
+@media (max-width: 600px) {
+  #quick button { min-width: 56px; min-height: 50px; padding: 3px 4px; font-size: 10px; }
+  #quick button svg { width: 21px; height: 21px; }
+  .dialog { padding: 14px 12px; }
+  .dialog h1 { font-size: 32px; }
+  #inspect { max-width: calc(100vw - 16px); }
+}
+
+/* Thumb-friendly hit targets on phones and tablets. */
+@media (pointer: coarse) {
+  #speed button, #cam button, .corner button, .modes button,
+  #menu button, #quick button, .alert, .act, .x { min-height: 44px; }
+  #cam button { width: 44px; }
+  #menu button { min-width: 64px; padding: 6px; }
+  #placement .act { min-height: 44px; }
+  #placement { max-width: calc(100vw - 16px); flex-wrap: wrap; justify-content: center; white-space: normal; }
+}
+

@@ -41,6 +41,32 @@ const MENU = [
 const btn = (action, label, { arg = '', off = false, cls = '' } = {}) =>
   `<button class="act ${cls}" data-action="${action}" data-arg="${arg}" ${off ? 'disabled' : ''}>${label}</button>`;
 
+// Curated bottom bar for Simple mode: the handful of places a casual player
+// actually goes in a session. "More" switches to the full interface at any time.
+const QUICK = [
+  ['housing', 'house', 'Homes'], ['farming', 'farm', 'Farms'], ['water', 'water', 'Water'],
+  ['commerce', 'shop', 'Shops'], ['maize', 'maize', 'Grain'], ['tobacco', 'tobacco', 'Sell'],
+  ['community', 'community', 'People'], ['civic', 'star', 'Council'],
+];
+
+// One plain-language "what should I do next?" so a new player never has to
+// interpret sixteen numbers to know what matters this month.
+function nextHint(state) {
+  const runway = sim.grainRunway(state);
+  const broken = state.buildings.filter((b) => b.broken);
+  if (state.hunger > 0.05) return ['Families are hungry — open Maize and buy grain.', 'Grain stores are empty · tap to open Maize', 'open', 'maize'];
+  if (runway.months < 2) return [`Only ${runway.months} months of grain left — stock up before the lean season.`, 'Tap to open Maize', 'open', 'maize'];
+  if (broken.length) return [`${broken.length} borehole pump${broken.length > 1 ? 's' : ''} need${broken.length === 1 ? 's' : ''} repair.`, 'Tap to open Works & Bulk Orders', 'open', 'works'];
+  if (state.pop >= state.housing) return ['Housing is full — build compounds so families can stay.', 'Tap to open Housing', 'open', 'housing'];
+  if (state.water < 60) return ['Clean water is scarce — build a borehole or well.', 'Tap to open Water & Sanitation', 'open', 'water'];
+  if ((state.month === 10 || state.month === 11) && state.buildings.some((b) => b.type === 'field' && !b.planted && !b.fallow)) {
+    return ['Planting season! Sow your fields before December ends.', 'Tap a field to choose a crop · maize feeds, tobacco earns', 'open', 'farming'];
+  }
+  const goal = sim.milestones(state).find((m) => !m.done);
+  if (goal) return [`Next milestone: ${goal.label}`, `Tier ${state.tier}: ${TIERS[state.tier - 1].name} · tap for all goals`, 'goals', ''];
+  return ['Your village is thriving — keep playing at your own pace.', `Year ${state.year} · ${fmt(sim.score(state))} points · tap for all goals`, 'goals', ''];
+}
+
 // A compact 12-month seasonal guide embedded in the top bar.
 function seasonBar(state) {
   const tag = (m) => {
@@ -363,10 +389,11 @@ export class HUD {
     this.handlers = handlers;
     this.open = null;
     this.cache = new Map();
+    this.simple = stored('mmudzi-simple', '1') === '1';
     root.innerHTML = `
       <header id="top">
         <div id="stats"></div>
-        <div class="corner"><button data-action="mute" title="Toggle sound" id="mute">${ICONS.soundOn}</button><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Menu">${ICONS.gear}</button></div>
+        <div class="corner"><button data-action="help" title="How to play">?</button><button data-action="mute" title="Toggle sound" id="mute">${ICONS.soundOn}</button><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Settings & Saves">${ICONS.gear}</button></div>
         <div id="seasonbar"></div>
       </header>
       <div id="speed">
@@ -383,16 +410,22 @@ export class HUD {
         <button data-action="zoom" data-arg="1" title="Zoom in">+</button>
         <button data-action="resetCam" title="Reset view (Home)">⌂</button>
         <button data-action="undo" title="Undo last placement (Ctrl+Z)">↶</button>
+        <button data-action="removeMode" title="Erase roads & bridges (X)">✕</button>
       </div>
-      <button id="objective" data-action="goals"></button>
+      <div id="objective"></div>
       <aside id="alerts"></aside>
       <aside id="mapbox"><canvas id="minimap" width="280" height="220"></canvas><span class="north">▲<br>N</span>
         <div class="modes">${[['map', 'Map'], ['soil', 'Soil'], ['forest', 'Forest'], ['coverage', 'Cover']].map(([k, n]) => `<button data-action="mapMode" data-arg="${k}">${n}</button>`).join('')}</div></aside>
       <section id="panel" class="box" hidden></section>
       <section id="inspect" class="box" hidden></section>
+      <div id="placement" hidden></div>
       <div id="tip" hidden></div>
       <nav id="menu">${MENU.map((g) => `<div class="group"><h4>${g.title || '&nbsp;'}</h4><div>${g.items.map(([id, icon, label]) =>
         `<button data-action="open" data-arg="${id}">${ICONS[icon]}<span>${label}</span></button>`).join('')}</div></div>`).join('')}</nav>
+      <nav id="quick">${QUICK.map(([id, icon, label]) =>
+        `<button data-action="open" data-arg="${id}">${ICONS[icon]}<span>${label}</span></button>`).join('')}
+        <button data-action="goals">${ICONS.star}<span>Goals</span></button>
+        <button data-action="mode" data-arg="full" class="more">▾<span>More</span></button></nav>
       <input id="import" type="file" accept="application/json,.json" hidden>
       <div id="modal" hidden></div>`;
     root.addEventListener('click', (e) => {
@@ -415,6 +448,16 @@ export class HUD {
     };
     this.monthBar = root.querySelector('#monthbar i');
     this.topDirty = true;
+    this.applyMode();
+  }
+
+  applyMode() {
+    if (this.root.dataset) this.root.dataset.mode = this.simple ? 'simple' : 'full';
+  }
+
+  setSimple(simple) {
+    this.simple = Boolean(simple);
+    this.applyMode();
   }
 
   setMuted(muted) {
@@ -457,7 +500,10 @@ export class HUD {
   }
 
   update(state, ui) {
-    const stat = (icon, value, title) => `<div class="stat" title="${title}">${ICONS[icon]}<span>${value}</span></div>`;
+    // Five everyday numbers stay in Simple mode; the rest are one click away in
+    // Full mode or in the Ledger, so a casual player isn't staring at a dashboard.
+    const stat = (icon, value, title, advanced = false) =>
+      `<div class="stat${advanced ? ' advanced' : ''}" title="${title}">${ICONS[icon]}<span>${value}</span></div>`;
     const delta = state.popDelta >= 0 ? `<span class="up">(+${state.popDelta})</span>` : `<span class="down">(${state.popDelta})</span>`;
     const l = sim.labour(state);
     const runway = sim.grainRunway(state);
@@ -470,17 +516,17 @@ export class HUD {
         `Monthly rate: +MK ${fmt(state.lastIncome)} income, −MK ${fmt(state.lastUpkeep)} upkeep & interest`),
       stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (total store ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg)`),
       stat('hourglass', `<span class="${runwayTone}">${runway.months} mo</span>`, `Grain runway: ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
-      stat('water', `${state.water}%`, `Clean water access · ${state.coverage?.water ?? 0}% of homes within a borehole/well radius`),
-      stat('tech', `${state.tech?.length || 0}`, state.research ? `Studying ${TECH[state.research.key].name} (${state.research.months} mo)` : 'Fields of study completed'),
-      stat('sprout', `${Math.round(state.soil)}%`, 'Soil fertility'),
-      stat('health', `${state.health}%`, 'Health index'),
-      stat('food', `${state.foodHappiness}%`, 'Food happiness'),
-      stat('bag', `${state.fertiliser} bags`, 'Fertilizer in store'),
+      stat('water', `${state.water}%`, `Clean water access · ${state.coverage?.water ?? 0}% of homes within a borehole/well radius`, true),
+      stat('tech', `${state.tech?.length || 0}`, state.research ? `Studying ${TECH[state.research.key].name} (${state.research.months} mo)` : 'Fields of study completed', true),
+      stat('sprout', `${Math.round(state.soil)}%`, 'Soil fertility', true),
+      stat('health', `${state.health}%`, 'Health index', true),
+      stat('food', `${state.foodHappiness}%`, 'Food happiness', true),
+      stat('bag', `${state.fertiliser} bags`, 'Fertilizer in store', true),
       stat('build', `${fmt(state.materials.poles)}p · ${fmt(state.bricks)}b · ${fmt(state.materials.cement)}c · ${fmt(state.materials.iron)}i`,
-        'Poles/thatch, kiln bricks, cement and iron sheets for construction'),
-      stat(state.power ? 'solar' : 'fire', state.power ? 'Grid' : `${fmt(state.fuel)} L`, 'Fuel / electricity'),
-      `<div class="stat policy">${ICONS.bag}<span>${isAuctionOpen(state.month) ? 'Auction: <b class="up">Open</b>' : `Subsidy: <b class="${state.vouchers ? 'up' : 'down'}">${state.vouchers ? 'Active' : 'Used up'}</b>`}</span></div>`,
-      FLAG,
+        'Poles/thatch, kiln bricks, cement and iron sheets for construction', true),
+      stat(state.power ? 'solar' : 'fire', state.power ? 'Grid' : `${fmt(state.fuel)} L`, 'Fuel / electricity', true),
+      `<div class="stat policy advanced">${ICONS.bag}<span>${isAuctionOpen(state.month) ? 'Auction: <b class="up">Open</b>' : `Subsidy: <b class="${state.vouchers ? 'up' : 'down'}">${state.vouchers ? 'Active' : 'Used up'}</b>`}</span></div>`,
+      `<div class="stat advanced">${FLAG}</div>`,
     ].join(''));
 
     this.set('#seasonbar', seasonBar(state));
@@ -491,12 +537,18 @@ export class HUD {
     const goals = sim.milestones(state).filter((m) => !m.done);
     const stage = state.campaign != null ? CAMPAIGN_STAGES[state.campaign] : null;
     const mon = state.buildings.find((b) => b.type === 'monument' && b.progress >= 1 && !b.broken);
-    this.set('#objective', state.won ? `<b>${state.wonderVictory ? 'Heritage Victory!' : 'Victory!'}</b> ${fmt(sim.score(state))} pts · sandbox mode<small>${state.achievements.length}/${sim.ACHIEVEMENTS.length} achievements · Year ${state.year}</small>`
+    const allGoals = state.won ? `<b>${state.wonderVictory ? 'Heritage Victory!' : 'Victory!'}</b> ${fmt(sim.score(state))} pts · sandbox mode<small>${state.achievements.length}/${sim.ACHIEVEMENTS.length} achievements · Year ${state.year}</small>`
       : stage ? `<b>${stage.title}</b> — ${stage.desc}<small>Campaign act ${state.campaign + 1}/${CAMPAIGN_STAGES.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}</small>`
-        : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}${state.difficulty !== 'normal' ? ` · ${state.difficulty}` : ''}</small>`);
+        : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}${state.relaxed ? ' · Relaxed' : ''}${state.difficulty !== 'normal' ? ` · ${state.difficulty}` : ''}</small>`;
+    if (this.simple && !state.won && !stage) {
+      const [text, sub, action, arg] = nextHint(state);
+      this.set('#objective', `<b>Next:</b> ${esc(text)}<small>${esc(sub)} <button class="hint-go" data-action="${action}" data-arg="${arg}">Go ▸</button></small>`);
+    } else {
+      this.set('#objective', `${allGoals}<small><button class="hint-go" data-action="goals">All goals ▸</button></small>`);
+    }
 
     const alerts = [];
-    const add = (icon, text, tone, action = 'open', arg = '') => alerts.push(`<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${text}</span></button>`);
+    const add = (icon, text, tone, action = 'open', arg = '') => alerts.push(`<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${esc(text)}</span></button>`);
     if (state.hunger > 0.05) add('food', 'Njala! Buy maize now', 'bad', 'open', 'maize');
     else if (runway.months <= 2) add('hourglass', `Grain for only ${runway.months} months`, 'bad', 'open', 'maize');
     else if (runway.months <= 4 || state.stock.maize < state.pop * 6) add('food', 'Grain stores running low', 'warn', 'open', 'maize');
@@ -525,7 +577,17 @@ export class HUD {
     if (state.forest < 35 && !isRainy(state.month) && (state.herd.cattle + state.herd.goats) > 0) {
       add('farm', 'Livestock need fodder', 'warn', 'open', 'livestock');
     }
-    this.set('#alerts', alerts.slice(0, 6).join(''));
+    // Simple mode surfaces only what actually needs a decision, two at most.
+    const simpleAlerts = [];
+    const simpleAdd = (icon, text, tone, action, arg = '') => simpleAlerts.push(
+      `<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${esc(text)}</span></button>`);
+    if (state.hunger > 0.05) simpleAdd('food', 'Njala — families are hungry, buy maize', 'bad', 'open', 'maize');
+    else if (runway.months <= 2) simpleAdd('hourglass', `Only ${runway.months} months of grain left`, 'bad', 'open', 'maize');
+    if (state.armyworm) simpleAdd('bug', 'Fall armyworm — spray the fields', 'bad', 'spray');
+    else if (broken.length) simpleAdd('water', `${broken.length} pump${broken.length > 1 ? 's' : ''} broken — tap to repair`, 'warn', 'open', 'works');
+    else if (state.stock.tobacco > 0 && isAuctionOpen(state.month)) simpleAdd('tobacco', 'Tobacco auction is open — good time to sell', 'good', 'open', 'tobacco');
+    else if (state.pop >= state.housing) simpleAdd('house', 'Housing is full — build compounds', 'warn', 'open', 'housing');
+    this.set('#alerts', (this.simple ? simpleAlerts.slice(0, 2) : alerts.slice(0, 6)).join(''));
 
     const panel = this.$('#panel');
     if (this.open && !PANELS[this.open]) this.open = null; // unknown panel id: never crash the HUD
@@ -546,6 +608,17 @@ export class HUD {
     }
 
     this.updateTip(ui.tip);
+    const editor = ui.placing ? (sim.buildingDef(ui.placing) || ROAD_DEFS[ui.placing])?.name
+      : ui.removing ? 'Erase roads & bridges' : null;
+    const placeEl = this.$('#placement');
+    placeEl.hidden = !editor;
+    if (editor) {
+      const confirm = Boolean(ui.touch && ui.placeConfirm && ui.placing && !ROAD_DEFS[ui.placing]);
+      this.set('#placement', `<span>${esc(editor)}</span>
+        ${confirm ? btn('confirmPlace', 'Build here', { cls: 'primary' }) : ''}
+        <button class="act ${ui.keepPlacing ? 'on' : ''}" data-action="keepPlacing">${ui.keepPlacing ? '✔ ' : ''}Keep placing</button>
+        <button class="act cancel" data-action="cancelMode">Cancel</button>`);
+    }
     if (this.monthBar) this.monthBar.style.width = `${Math.round(ui.monthProgress * 100)}%`;
   }
 
@@ -624,22 +697,76 @@ export class HUD {
       <div class="buttons">${btn('closeModal', 'Continue')}${btn('annualToggle', 'Hide yearly reports')}</div>`);
   }
 
-  showMenu(hasSave, inGame, slots = []) {
-    const slotRows = slots.map((s, i) => `<div class="slot">
-      <span><b>Slot ${i + 1}</b> — ${s.summary}</span>
-      ${s.summary === 'Empty' ? '' : btn('loadSlot', 'Load', { arg: i + 1 })}
-      ${inGame ? btn('saveSlot', 'Save here', { arg: i + 1 }) : ''}
-    </div>`).join('');
-    this.modal(`<h1>M’mudzi</h1><p class="sub">“In the Village” — Malawi Village to Town Simulator</p>
+  showHelp() {
+    this.modal(`<h2>How to play M’mudzi</h2><div class="scroll help">
+      <p class="sub">Grow a Malawian village into a thriving boma — at your own pace. No combat, no enemies, no twitch reflexes.</p>
+      <h4>The five numbers at the top</h4>
+      <ul>
+        <li><b>Date</b> — one month passes every 20 seconds. Pause any time with ❚❚ or Space.</li>
+        <li><b>People</b> — your villagers. Build more homes when they fill up.</li>
+        <li><b>Money &amp; +/mo</b> — kwacha in the treasury and what you earn minus costs each month.</li>
+        <li><b>Maize &amp; months left</b> — food in store. Keep 4+ months of grain; families eat most during the Jan–Mar lean season.</li>
+      </ul>
+      <h4>A year in three beats</h4>
+      <ul>
+        <li><b>Nov–Dec:</b> sow maize in your fields (tap a field to pick a crop).</li>
+        <li><b>Jan–Mar:</b> lean season — buy grain if stores run low and repair broken pumps.</li>
+        <li><b>April onward:</b> harvest, sell tobacco while the auction is open, and follow the <i>Next:</i> hint to grow the village.</li>
+      </ul>
+      <h4>Controls</h4>
+      <p class="dim">Tap the bottom buttons to build or sell. Tap buildings, fields and villagers to inspect them. Drag to pan, right-drag to orbit, scroll or pinch to zoom. The FPS badge in the corner changes graphics quality.</p>
+      <p class="dim">Want more depth? Tap <b>More</b> on the bottom bar, or choose <b>Full</b> interface in Settings (⚙) for research, materials, occupations and worker assignment. Everything stays saved.</p>
+      </div><div class="buttons">${btn('closeHelp', 'Got it')}${btn('helpMode', this.simple ? 'Switch to Full interface' : 'Switch to Simple interface', { arg: this.simple ? 'full' : 'simple' })}</div>`);
+  }
+
+  showMenu(hasSave, inGame, slots = [], opts = {}) {
+    const simple = opts.simple ?? this.simple;
+    const pace = opts.pace ?? 'relaxed';
+    const setup = `<div class="setup">
+      <div><span>Interface</span>${btn('mode', 'Simple', { arg: 'simple', cls: simple ? 'on' : '' })}${btn('mode', 'Full', { arg: 'full', cls: !simple ? 'on' : '' })}</div>
+      ${inGame ? '' : `<div><span>Pace</span>${btn('pace', 'Relaxed', { arg: 'relaxed', cls: pace === 'relaxed' ? 'on' : '' })}${btn('pace', 'Classic', { arg: 'classic', cls: pace === 'classic' ? 'on' : '' })}</div>`}
+    </div><p class="dim">${pace === 'relaxed' ? 'Relaxed: gentler droughts, floods and pests, plus extra grain to start.' : 'Classic: the original weather and harvest challenge.'}</p>`;
+
+    const standardStarts = `
       <div class="starts">
         <button class="card" data-action="start" data-arg="centre"><b>Trading Centre</b><span>Year 4, planting season. 1,420 people, a market and a mill. Grow it into a boma — but the grain stores must last until April.</span></button>
         <button class="card" data-action="start" data-arg="village"><b>New Village</b><span>Year 1. A few thatched compounds, a rope well and 240 people. Start from subsistence.</span></button>
         <button class="card" data-action="start" data-arg="drought"><b>Drought Years</b><span>A harsher climate: dry spells are likely. Plant hardy cassava and pigeon peas, build storage, and consider irrigation or insurance.</span></button>
         <button class="card" data-action="start" data-arg="floodplain"><b>River Floodplain</b><span>Heavy rains wash out roads and spoil grain. Build on high ground and protect your harvest with cribs and silos.</span></button>
         <button class="card" data-action="start" data-arg="campaign"><b>The Great Boma Campaign</b><span>A guided three-act quest: heal the village, master the materials chain, and raise the Heritage Tower for a grand victory.</span></button>
+      </div>`;
+
+    const beginnerStarts = `
+      <div class="starts beginner">
+        <button class="card primary" data-action="start" data-arg="village"><b>Start a Village</b><span>A calm place to learn: 240 people, a few fields and a rope well. Build a borehole, clinic and school, and keep the grain stores full.</span><em>Recommended first game</em></button>
+        <button class="card" data-action="start" data-arg="centre"><b>Start as a Trading Centre</b><span>Already a bustling town of 1,420 people with a maize mill and market. More to manage from day one.</span></button>
       </div>
+      <details class="more-starts"><summary>More scenarios — drought, floods, guided campaign</summary><div class="starts" style="margin-top:8px">
+        <button class="card" data-action="start" data-arg="drought"><b>Drought Years</b><span>Dry spells are likely. Plant hardy cassava and pigeon peas, and guard the granaries.</span></button>
+        <button class="card" data-action="start" data-arg="floodplain"><b>River Floodplain</b><span>Heavy rains spoil grain. Build on high ground and protect your harvest.</span></button>
+        <button class="card" data-action="start" data-arg="campaign"><b>The Great Boma Campaign</b><span>A guided three-act quest ending with the Heritage Tower.</span></button>
+      </div></details>
+      <div class="primer"><b>How to play in 30 seconds</b>
+        <p>Months pass on their own — pause any time. Plant maize in Nov–Dec; it feeds everyone until April's harvest. Follow the <i>Next:</i> hint at the top and use the buttons below to build. Tap anything to see what it does.</p>
+        ${btn('help', 'Read the beginner’s guide')}
+      </div>`;
+
+    const summary = (s) => (typeof s === 'string' ? s : s?.summary ?? 'Empty');
+    const slotRows = slots.map((s, i) => `<div class="slot">
+      <span><b>Slot ${i + 1}</b> — ${summary(s)}</span>
+      ${summary(s) === 'Empty' ? '' : btn('loadSlot', 'Load', { arg: i + 1 })}
+      ${inGame ? btn('saveSlot', 'Save here', { arg: i + 1 }) : ''}
+    </div>`).join('');
+    const latest = !inGame ? slots.findLastIndex?.((s) => summary(s) !== 'Empty') ?? -1 : -1;
+    const resume = latest >= 0 ? `<div class="buttons">${btn('loadSlot', `Continue — Slot ${latest + 1} (${summary(slots[latest])})`, { arg: latest + 1, cls: 'act primary' })}</div>` : '';
+
+    this.modal(`<h1>M’mudzi</h1><p class="sub">“In the Village” — a relaxed Malawi village-to-town builder</p>
+      ${setup}
+      ${simple ? beginnerStarts : standardStarts}
+      ${resume}
       ${hasSave || inGame ? `<h4>Saved games</h4><div class="slots">${slotRows}</div>` : ''}
       <div class="buttons">${inGame ? btn('export', 'Export save JSON') : ''}${btn('import', 'Import save JSON')}${inGame ? btn('closeModal', 'Resume') : ''}</div>
-      <p class="dim">Drag to pan · right-drag to orbit · scroll to zoom · Q/E rotate · click buildings and villagers to inspect<br>Space pause · 1/2/3 speed · Esc cancel · Home reset view</p>`);
+      <p class="dim">Tap to build and inspect · drag to pan · pinch or scroll to zoom · ? for help</p>
+      <details class="more-starts"><summary>Keyboard shortcuts</summary><p class="dim">Space pause · 1/2/3 speed · Q/E rotate · Home reset view · Esc cancel · T research · M materials · C civic · G goals · X erase roads · Ctrl+Z undo</p></details>`);
   }
 }
