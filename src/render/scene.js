@@ -91,7 +91,9 @@ function treeGeometry(kind, seed) {
     }
   } else if (kind === 'tuft') {
     for (let i = 0; i < 6; i++) {
-      k.add(new THREE.ConeGeometry(0.035, 0.26 + rnd() * 0.15, 3), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
+      // Open-ended cones: these blades are 5,200 instances of ground clutter and
+      // the base cap of each cone was never visible.
+      k.add(new THREE.ConeGeometry(0.035, 0.26 + rnd() * 0.15, 3, 1, true), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
     }
   } else {
     k.ball(0, 0.1, 0, 0.3, '#8c7565', 0.7);
@@ -104,7 +106,9 @@ export class World {
   constructor(container) {
     this.container = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    // 1.5x is indistinguishable from 1.75x on this art style and cuts the
+    // number of shaded pixels by a quarter.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -126,7 +130,7 @@ export class World {
     this.sun.position.set(-4, 30, 40);
     this.sun.target.position.set(28, 0, 22);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.set(1536, 1536); // quarter the shadow-pass pixels of 2048
     Object.assign(this.sun.shadow.camera, { left: -42, right: 42, top: 38, bottom: -38, near: 1, far: 110 });
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.03;
@@ -173,6 +177,7 @@ export class World {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     this.renderer.setSize(w, h);
+    this.viewRect = { left: 0, top: 0, width: w, height: h };
     this.camera.aspect = w / h;
     // Lens shift: lift the horizon into view without tilting the camera.
     this.camera.setViewOffset(w, h, 0, -h * 0.15, w, h);
@@ -184,7 +189,10 @@ export class World {
     const z0 = -100;
     const w = 176;
     const d = 190;
-    const geo = new THREE.PlaneGeometry(w, d, w * 2.5, d * 2.5);
+    // 1.75 quads per unit keeps the road edges and the hill smooth while
+    // halving the triangles the GPU has to push (2.5 was ~420k triangles just
+    // for the ground).
+    const geo = new THREE.PlaneGeometry(w, d, Math.round(w * 1.75), Math.round(d * 1.75));
     geo.rotateX(-Math.PI / 2);
     geo.translate(x0 + w / 2, 0, z0 + d / 2);
     const pos = geo.attributes.position;
@@ -196,35 +204,62 @@ export class World {
     this.scene.add(this.ground);
   }
 
-  paintTerrain(rainy) {
-    const geo = this.ground.geometry;
-    const pos = geo.attributes.position;
-    const col = geo.attributes.color;
+  // Both season palettes are painted once, in a single pass over the vertices.
+  // Switching seasons is then a buffer copy instead of ~100 ms of noise maths
+  // in the middle of a frame.
+  buildTerrainPalettes() {
+    const pos = this.ground.geometry.attributes.position;
+    const dry = new Float32Array(pos.count * 3);
+    const wet = new Float32Array(pos.count * 3);
     const c = new THREE.Color();
     const tone = (hex) => new THREE.Color(hex);
-    const grassA = tone(rainy ? '#8ea84e' : '#b9aa5c');
-    const grassB = tone(rainy ? '#b7b85e' : '#d6bb74');
+    const drySet = {
+      grassA: tone('#b9aa5c'), grassB: tone('#d6bb74'), road: tone('#d08c5c'), rut: tone('#e0a875'),
+    };
+    const wetSet = {
+      grassA: tone('#8ea84e'), grassB: tone('#b7b85e'), road: tone('#bc7248'), rut: tone('#a65f3a'),
+    };
     const earth = tone('#cf9060');
-    const road = tone(rainy ? '#bc7248' : '#d08c5c');
-    const rut = tone(rainy ? '#a65f3a' : '#e0a875');
     const bank = tone('#8d7450');
     const rock = tone('#a06a4c');
+
+    const shade = (palette, grass, earthF, roadF, rutF, bankF, rockF, out, i3) => {
+      c.copy(palette.grassA).lerp(palette.grassB, grass);
+      c.lerp(earth, earthF);
+      c.lerp(palette.road, roadF);
+      c.lerp(palette.rut, rutF);
+      c.lerp(bank, bankF);
+      c.lerp(rock, rockF);
+      out[i3] = c.r;
+      out[i3 + 1] = c.g;
+      out[i3 + 2] = c.b;
+    };
+
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      c.copy(grassA).lerp(grassB, smooth(0.3, 0.7, noise(x * 0.22, z * 0.22)));
+      const grass = smooth(0.3, 0.7, noise(x * 0.22, z * 0.22));
       // Bare red earth is concentrated around the trading centre.
       const village = smooth(19, 7, Math.hypot((x - 29) * 0.85, z - 27));
       const patch = smooth(0.45, 0.75, noise(x * 0.31 + 9, z * 0.31) * 0.65 + noise(x * 1.1, z * 1.1) * 0.35 + village * 0.3);
-      c.lerp(earth, patch * (0.55 + village * 0.4));
+      const earthF = patch * (0.55 + village * 0.4);
       const rd = roadDist(x, z) + (noise(x * 2.3, z * 2.3) - 0.5) * 0.5;
-      c.lerp(road, smooth(ROAD_HALF_WIDTH + 0.45, ROAD_HALF_WIDTH - 0.3, rd));
-      c.lerp(rut, smooth(0.2, 0.05, Math.abs(rd - 0.42)) * 0.7);
-      c.lerp(bank, smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z)));
+      const roadF = smooth(ROAD_HALF_WIDTH + 0.45, ROAD_HALF_WIDTH - 0.3, rd);
+      const rutF = smooth(0.2, 0.05, Math.abs(rd - 0.42)) * 0.7;
+      const bankF = smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z));
       const hill = smooth(HILL.r, 2, Math.hypot(x - HILL.x, z - HILL.z));
-      c.lerp(rock, hill * smooth(0.52, 0.72, noise(x * 0.8, z * 0.8)));
-      col.setXYZ(i, c.r, c.g, c.b);
+      const rockF = hill * smooth(0.52, 0.72, noise(x * 0.8, z * 0.8));
+      const i3 = i * 3;
+      shade(drySet, grass, earthF, roadF, rutF, bankF, rockF, dry, i3);
+      shade(wetSet, grass, earthF, roadF, rutF, bankF, rockF, wet, i3);
     }
+    return { dry, wet };
+  }
+
+  paintTerrain(rainy) {
+    this.palettes ??= this.buildTerrainPalettes();
+    const col = this.ground.geometry.attributes.color;
+    col.array.set(rainy ? this.palettes.wet : this.palettes.dry);
     col.needsUpdate = true;
   }
 
@@ -270,7 +305,9 @@ export class World {
     const spots = { baobab: [], acacia: [], miombo: [], palm: [], tuft: [], rock: [] };
     reseed(2024);
     const clear = (x, z, pad) => roadDist(x, z) > ROAD_HALF_WIDTH + pad && riverDist(x, z) > RIVER_HALF_WIDTH + pad * 0.7;
-    const add = (kind, x, z, s) => spots[kind].push({ x, z, s, r: rnd() * Math.PI * 2, keep: rnd() });
+    // Height is sampled once: it never changes and heightAt() is the most
+    // expensive part of re-placing the vegetation.
+    const add = (kind, x, z, s) => spots[kind].push({ x, z, y: heightAt(x, z) - 0.04, s, r: rnd() * Math.PI * 2, keep: rnd() });
     for (const [x, z, s] of [[18.5, 8, 1.25], [1, 20, 1.0], [-6, 36, 0.9], [57, 40, 1.1], [62, 6, 1]]) add('baobab', x, z, s);
     for (const [x, z] of [[24, 13], [23.4, 14.4], [51, 42], [44, 3], [49, 6]]) add('palm', x, z, 1);
     for (let i = 0; i < 1800; i++) {
@@ -309,17 +346,33 @@ export class World {
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const covered = (x, z) => state.buildings.some((b) => {
+    const pos = new THREE.Vector3();
+    const scale = new THREE.Vector3();
+    // Buildings as a tile lookup: testing every plant against every building
+    // made this a multi-millisecond hitch every time the forest changed.
+    const covered = new Set();
+    for (const b of state.buildings) {
       const d = BUILDINGS[b.type];
-      return x > b.x - 0.7 && x < b.x + d.w + 0.7 && z > b.z - 0.7 && z < b.z + d.h + 0.7;
-    });
+      for (let z = Math.floor(b.z - 0.7); z <= Math.floor(b.z + d.h + 0.7); z++) {
+        for (let x = Math.floor(b.x - 0.7); x <= Math.floor(b.x + d.w + 0.7); x++) {
+          if (x >= 0 && x < MAP_W && z >= 0 && z < MAP_H) covered.add(z * MAP_W + x);
+        }
+      }
+    }
+    const coveredAt = (x, z) => {
+      const ix = Math.floor(x);
+      const iz = Math.floor(z);
+      return ix >= 0 && ix < MAP_W && iz >= 0 && iz < MAP_H && covered.has(iz * MAP_W + ix);
+    };
     const cover = 0.25 + (state.forest / 100) * 0.85;
     for (const { kind, list, mesh } of this.vegetation) {
       list.forEach((t, i) => {
-        const cut = (kind === 'miombo' && t.keep > cover) || covered(t.x, t.z);
+        const cut = (kind === 'miombo' && t.keep > cover) || coveredAt(t.x, t.z);
         const s = cut ? 0 : t.s;
         q.setFromAxisAngle(up, t.r);
-        m.compose(new THREE.Vector3(t.x, heightAt(t.x, t.z) - 0.04, t.z), q, new THREE.Vector3(s, s, s));
+        pos.set(t.x, t.y, t.z);
+        scale.set(s, s, s);
+        m.compose(pos, q, scale);
         mesh.setMatrixAt(i, m);
       });
       mesh.instanceMatrix.needsUpdate = true;
@@ -390,8 +443,6 @@ export class World {
   makeGhost() {
     this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 0.35, 1), new THREE.MeshBasicMaterial({ color: '#52e06a', transparent: true, opacity: 0.45, depthWrite: false }));
     this.ghost.visible = false;
-    this.grid = new THREE.GridHelper(1, 1);
-    this.grid.visible = false;
     const lines = [];
     for (let x = 0; x <= MAP_W; x++) lines.push(x, 0.05, 0, x, 0.05, MAP_H);
     for (let z = 0; z <= MAP_H; z++) lines.push(0, 0.05, z, MAP_W, 0.05, z);
@@ -412,7 +463,10 @@ export class World {
     const d = BUILDINGS[type];
     this.ghost.scale.set(d.w, 1, d.h);
     this.ghost.position.set(x + d.w / 2, 0.2, z + d.h / 2);
-    this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
+    if (this.ghostOk !== ok) {
+      this.ghostOk = ok;
+      this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
+    }
   }
 
   showSelection(b) {
@@ -506,14 +560,21 @@ export class World {
   }
 
   ray(clientX, clientY) {
-    const r = this.renderer.domElement.getBoundingClientRect();
-    this.raycaster.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera);
+    // The canvas fills the viewport, so its rect only changes on resize. Reading
+    // it every frame forced a layout on each pointer-move and ghost update.
+    const r = this.viewRect ?? this.renderer.domElement.getBoundingClientRect();
+    this.ndc ??= new THREE.Vector2();
+    this.ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
     return this.raycaster;
   }
 
+  // Ground hit for a screen point. The vector is reused: copy it if it must
+  // outlive the call (see viewCorners in main.js).
   groundPoint(clientX, clientY) {
-    const out = new THREE.Vector3();
-    return this.ray(clientX, clientY).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), out);
+    this.groundPlane ??= new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this.groundOut ??= new THREE.Vector3();
+    return this.ray(clientX, clientY).ray.intersectPlane(this.groundPlane, this.groundOut);
   }
 
   pickBuilding(clientX, clientY, state) {
@@ -540,11 +601,16 @@ export class World {
     }
     const k = 1 - Math.exp(-dt * 1.5);
     this.sun.intensity += ((pouring ? 1.3 : 2.5) - this.sun.intensity) * k;
-    const sky = new THREE.Color(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc');
-    this.scene.background.lerp(sky, k);
+    // Cached colours: allocating one per frame was pure GC churn.
+    this.skyColor ??= new THREE.Color();
+    this.skyColor.set(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc');
+    this.scene.background.lerp(this.skyColor, k);
     this.scene.fog.color.copy(this.scene.background);
-    this.water.position.y = rainy ? 0.07 : -0.05;
-    this.water.material.color.set(rainy ? '#5f8c92' : '#4a8ea6');
+    if (this.waterRainy !== rainy) {
+      this.waterRainy = rainy;
+      this.water.position.y = rainy ? 0.07 : -0.05;
+      this.water.material.color.set(rainy ? '#5f8c92' : '#4a8ea6');
+    }
 
     this.smoke.forEach((p, i) => {
       const src = this.chimneys[i % Math.max(1, this.chimneys.length)];

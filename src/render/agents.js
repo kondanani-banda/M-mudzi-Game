@@ -11,6 +11,12 @@ const CLOTH = ['#c0392b', '#2e6fb5', '#e3a21f', '#2f8a4c', '#8e3f8a', '#d96a2b',
 // A full day lasts this many seconds at normal speed.
 export const DAY_SECONDS = 48;
 
+// Segment lengths of each road, so traffic does not rebuild them every frame.
+const ROAD_METRICS = ROADS.map((line) => {
+  const lengths = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
+  return { lengths, total: lengths.reduce((a, b) => a + b, 0) };
+});
+
 function person(seed, child) {
   reseed(seed * 17 + 3);
   const k = new Kit();
@@ -92,31 +98,73 @@ function animal(kind, seed) {
 }
 
 // A* over the tile grid; roads are preferred and buildings avoided.
-function findPath(blocked, from, to) {
-  const clampX = (v) => Math.max(0, Math.min(MAP_W - 1, Math.floor(v)));
-  const clampZ = (v) => Math.max(0, Math.min(MAP_H - 1, Math.floor(v)));
+//
+// The open list is a binary heap and every tile is expanded at most once. The
+// previous version scanned a flat array on every pop and compared float64
+// candidates against float32-rounded costs, which let tiles be "improved" over
+// and over: on a busy map the queue grew into the hundreds of thousands and the
+// game froze. Costs are float64 here so a candidate only wins when it is really
+// cheaper.
+const NEIGHBOURS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+function heapPush(heap, priority, node) {
+  heap.push([priority, node]);
+  let i = heap.length - 1;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (heap[parent][0] <= heap[i][0]) break;
+    [heap[parent], heap[i]] = [heap[i], heap[parent]];
+    i = parent;
+  }
+}
+
+function heapPop(heap) {
+  const top = heap[0];
+  const last = heap.pop();
+  if (heap.length) {
+    heap[0] = last;
+    let i = 0;
+    for (;;) {
+      const left = i * 2 + 1;
+      const right = left + 1;
+      let best = i;
+      if (left < heap.length && heap[left][0] < heap[best][0]) best = left;
+      if (right < heap.length && heap[right][0] < heap[best][0]) best = right;
+      if (best === i) break;
+      [heap[best], heap[i]] = [heap[i], heap[best]];
+      i = best;
+    }
+  }
+  return top;
+}
+
+export function findPath(blocked, from, to) {
+  const clampX = (v) => Math.max(0, Math.min(MAP_W - 1, Math.floor(v) || 0));
+  const clampZ = (v) => Math.max(0, Math.min(MAP_H - 1, Math.floor(v) || 0));
   const start = clampZ(from[1]) * MAP_W + clampX(from[0]);
   const goal = clampZ(to[1]) * MAP_W + clampX(to[0]);
   const gx = goal % MAP_W;
   const gz = (goal / MAP_W) | 0;
-  const cost = new Float32Array(MAP_W * MAP_H).fill(Infinity);
-  const prev = new Int32Array(MAP_W * MAP_H).fill(-1);
-  const open = [[0, start]];
+  const size = MAP_W * MAP_H;
+  const cost = new Float64Array(size).fill(Infinity);
+  const prev = new Int32Array(size).fill(-1);
+  const settled = new Uint8Array(size);
+  const heap = [];
   cost[start] = 0;
-  while (open.length) {
-    let best = 0;
-    for (let i = 1; i < open.length; i++) if (open[i][0] < open[best][0]) best = i;
-    const [, cur] = open[best];
-    open[best] = open[open.length - 1];
-    open.pop();
+  heapPush(heap, 0, start);
+  while (heap.length) {
+    const cur = heapPop(heap)[1];
+    if (settled[cur]) continue;
+    settled[cur] = 1;
     if (cur === goal) break;
     const cx = cur % MAP_W;
     const cz = (cur / MAP_W) | 0;
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const [dx, dz] of NEIGHBOURS) {
       const x = cx + dx;
       const z = cz + dz;
       if (x < 0 || z < 0 || x >= MAP_W || z >= MAP_H) continue;
       const n = z * MAP_W + x;
+      if (settled[n]) continue;
       const t = terrainAt(x, z);
       if (t === T.WATER) continue;
       let step = t === T.ROAD || t === T.BRIDGE ? 0.6 : t === T.HILL ? 3 : 1;
@@ -125,12 +173,15 @@ function findPath(blocked, from, to) {
       if (next < cost[n]) {
         cost[n] = next;
         prev[n] = cur;
-        open.push([next + Math.hypot(gx - x, gz - z) * 0.6, n]);
+        heapPush(heap, next + Math.hypot(gx - x, gz - z) * 0.6, n);
       }
     }
   }
   const path = [[to[0], to[1]]];
-  for (let n = prev[goal]; n >= 0 && n !== start; n = prev[n]) path.unshift([(n % MAP_W) + 0.5, ((n / MAP_W) | 0) + 0.5]);
+  if (prev[goal] < 0) return path; // unreachable: walk straight there
+  for (let n = prev[goal]; n >= 0 && n !== start; n = prev[n]) {
+    path.unshift([(n % MAP_W) + 0.5, ((n / MAP_W) | 0) + 0.5]);
+  }
   return path;
 }
 
@@ -144,6 +195,8 @@ export class Agents {
     this.animals = [];
     this.clock = DAY_SECONDS * 0.3;
     this.key = '';
+    this.places = null;
+    this.blocked = new Set();
   }
 
   get hour() {
@@ -151,11 +204,27 @@ export class Agents {
   }
 
   reset() {
+    this.clearAgents();
     this.group.clear();
     this.villagers = [];
     this.traffic = [];
     this.animals = [];
     this.key = '';
+    this.places = null;
+    this.blocked = new Set();
+  }
+
+  // Meshes are merged per agent, so their geometries must be released by hand.
+  discard(mesh) {
+    if (!mesh) return;
+    this.group.remove(mesh);
+    mesh.traverse((o) => { if (o.isMesh && o.geometry) o.geometry.dispose(); });
+  }
+
+  clearAgents() {
+    for (const v of this.villagers) this.discard(v.mesh);
+    for (const t of this.traffic) this.discard(t.mesh);
+    for (const a of this.animals) this.discard(a.mesh);
   }
 
   // A spot just outside a building's front, or inside it for open areas.
@@ -167,14 +236,16 @@ export class Agents {
   }
 
   sync(state) {
-    const key = `${state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}`;
+    const key = `${state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}${b.broken ? 'x' : ''}`).join()}`
+      + `|${state.transport}|${state.plough}|${state.tier}|${Math.round(state.pop / 25)}`;
     if (key === this.key) return;
     this.key = key;
     const ready = state.buildings.filter((b) => b.progress >= 1);
     const of = (...types) => ready.filter((b) => types.includes(b.type));
     this.places = {
       home: of('hut', 'brickhouse', 'townblock'),
-      water: of('borehole', 'well', 'solarpump', 'kiosk'),
+      // Nobody queues at a pump that has broken down.
+      water: of('borehole', 'well', 'solarpump', 'kiosk').filter((b) => !b.broken),
       field: of('field', 'kraal', 'woodlot'),
       market: of('stalls', 'market', 'golosale', 'tailor', 'bikeshop', 'chigayo', 'depot'),
       school: of('school', 'brickschool', 'secondary'),
@@ -188,7 +259,7 @@ export class Agents {
 
     const target = Math.min(130, Math.round(20 + state.pop / 16));
     while (this.villagers.length < target) this.spawn(this.villagers.length);
-    while (this.villagers.length > target) this.group.remove(this.villagers.pop().mesh);
+    while (this.villagers.length > target) this.discard(this.villagers.pop().mesh);
 
     const wanted = ['bicycle', 'bicycle'];
     if (state.transport >= 1) wanted.push('bicycle', 'bicycle');
@@ -196,7 +267,7 @@ export class Agents {
     if (state.transport >= 3) wanted.push('matola', 'matola');
     if (state.transport >= 4) wanted.push('truck', 'truck');
     if (state.plough >= 1 || state.tier >= 2) wanted.push('oxcart');
-    for (const t of this.traffic) this.group.remove(t.mesh);
+    for (const t of this.traffic) this.discard(t.mesh);
     this.traffic = wanted.map((kind, i) => {
       const mesh = vehicle(kind);
       this.group.add(mesh);
@@ -204,7 +275,7 @@ export class Agents {
       return { mesh, road: i % 2, t: ((i * 0.37) % 1), dir: i % 3 ? 1 : -1, speed };
     });
 
-    for (const a of this.animals) this.group.remove(a.mesh);
+    for (const a of this.animals) this.discard(a.mesh);
     this.animals = [];
     const yards = of('hut', 'kraal', 'crib');
     for (let i = 0; i < Math.min(44, yards.length * 3); i++) {
@@ -216,6 +287,17 @@ export class Agents {
       this.group.add(mesh);
       this.animals.push({ mesh, home: [x, z], to: [x, z], wait: Math.random() * 3 });
     }
+
+    // Re-home villagers whose compound has been demolished, so nobody keeps
+    // walking to a house that no longer exists.
+    const homes = this.places.home;
+    const homeIds = new Set(homes.map((b) => b.id));
+    this.villagers.forEach((v, i) => {
+      if (v.home && homeIds.has(v.home.id)) return;
+      v.home = homes.length ? homes[i % homes.length] : null;
+      v.path = [];
+      v.activity = 'Looking for a place to stay';
+    });
   }
 
   spawn(i) {
@@ -237,6 +319,7 @@ export class Agents {
 
   // Daily schedule: water at dawn, fields or school, market, then home.
   plan(v, i) {
+    if (!this.places) return;
     const h = this.hour;
     const pick = (list) => list[Math.floor(Math.random() * list.length)];
     let kind = 'home';
@@ -301,8 +384,7 @@ export class Agents {
 
     for (const t of this.traffic) {
       const line = ROADS[t.road];
-      const lengths = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
-      const total = lengths.reduce((a, b) => a + b, 0);
+      const { lengths, total } = ROAD_METRICS[t.road];
       t.t = (t.t + (t.dir * t.speed * mud * move) / total + 1) % 1;
       let left = t.t * total;
       let s = 0;

@@ -67,8 +67,13 @@ function action(name, arg) {
     case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1)); break;
     case 'load': {
       const data = storage(() => JSON.parse(localStorage.getItem(SAVE_KEY)), null);
-      if (data?.version === sim.SAVE_VERSION) begin(data);
-      else notify('No compatible save found');
+      const saved = sim.loadGame(data);
+      if (saved) {
+        begin(saved);
+        notify('Saved game loaded');
+      } else {
+        notify('No compatible save found');
+      }
       break;
     }
     case 'save': save(); hud.modal(null); break;
@@ -137,9 +142,14 @@ const canvas = world.renderer.domElement;
 let down = null;
 canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, button: e.button }; });
 canvas.addEventListener('pointermove', (e) => { ui.hover = { x: e.clientX, y: e.clientY }; });
+// A release without a matching press on the canvas (or after a pan) must not
+// count as a click, so the pending press is always cleared.
+canvas.addEventListener('pointercancel', () => { down = null; });
 canvas.addEventListener('pointerup', (e) => {
-  if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
-  if (down.button === 2) { ui.placing = null; draw(); return; }
+  const start = down;
+  down = null;
+  if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) return;
+  if (start.button === 2) { ui.placing = null; draw(); return; }
   ui.hover = { x: e.clientX, y: e.clientY };
   if (ui.placing) {
     const t = ghostTile();
@@ -179,9 +189,15 @@ window.addEventListener('keydown', (e) => {
   }
   draw();
 });
-window.addEventListener('resize', () => world.resize());
+window.addEventListener('resize', () => {
+  world.resize();
+  hud.refreshLayout();
+});
 
-function draw() {
+// `withHud` is false on frames where only the ghost/tip need refreshing: the
+// full HUD rebuild is throttled so placing a building stays at frame rate.
+function draw(withHud = true) {
+  if (ui.placing && !BUILDINGS[ui.placing]) ui.placing = null; // stale or unknown type
   let tip = '';
   const tile = ghostTile();
   if (ui.placing) {
@@ -197,13 +213,18 @@ function draw() {
   ui.tip = tip;
   if (ui.selection?.id && !state.buildings.some((b) => b.id === ui.selection.id)) ui.selection = null;
   world.showSelection(ui.selection?.id ? state.buildings.find((b) => b.id === ui.selection.id) : null);
-  hud.update(state, ui);
+  if (withHud) hud.update(state, ui);
+  else hud.updateTip(ui.tip);
 }
 
 function viewCorners() {
-  const r = canvas.getBoundingClientRect();
+  const r = world.viewRect ?? canvas.getBoundingClientRect();
+  // groundPoint reuses one vector, so each corner is copied immediately.
   return [[0.02, 0.2], [0.98, 0.2], [0.98, 0.98], [0.02, 0.98]]
-    .map(([x, y]) => world.groundPoint(r.left + r.width * x, r.top + r.height * y))
+    .map(([x, y]) => {
+      const p = world.groundPoint(r.left + r.width * x, r.top + r.height * y);
+      return p ? { x: p.x, z: p.z } : null;
+    })
     .filter(Boolean);
 }
 
@@ -230,16 +251,20 @@ function frame(now) {
   agents.update(dt, lively, mud);
   world.animate(dt, time, state);
   sinceHud += dt;
-  if (sinceHud > 0.2 || ui.placing) {
-    sinceHud = 0;
-    draw();
-    drawMinimap(minimap, state, viewCorners(), ui.mapMode);
+  const hudDue = sinceHud > 0.2;
+  if (hudDue) sinceHud = 0;
+  if (hudDue || ui.placing) {
+    draw(hudDue);
+    if (hudDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
   }
   requestAnimationFrame(frame);
 }
 
 refreshWorld();
-ui.selection = { id: state.buildings.find((b) => b.type === 'chigayo').id };
+const opening = state.buildings.find((b) => b.type === 'chigayo')
+  ?? state.buildings.find((b) => b.progress >= 1)
+  ?? state.buildings[0];
+ui.selection = opening ? { id: opening.id } : null;
 hud.showMenu(hasSave(), false);
 draw();
 requestAnimationFrame(frame);
