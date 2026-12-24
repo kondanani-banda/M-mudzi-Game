@@ -21,7 +21,21 @@ hr { border: 0; border-top: 1px solid #6a573f; margin: 9px 0; }
   border: 1px solid #8a7252;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
 }
-#top { position: absolute; top: 0; left: 0; right: 0; min-height: 34px; display: flex; justify-content: space-between; align-items: center; border-width: 0 0 2px; }
+#top { position: absolute; top: 0; left: 0; right: 0; min-height: 34px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; border-width: 0 0 2px; }
+#seasonbar { flex: 0 0 100%; display: grid; grid-template-columns: repeat(12, 1fr); border-top: 1px solid #6a573f; background: #0003; }
+#seasonbar span { text-align: center; font-size: 10px; line-height: 18px; letter-spacing: 0.3px; opacity: 0.65; border-right: 1px solid #ffffff12; white-space: nowrap; overflow: hidden; }
+#seasonbar span:last-child { border-right: 0; }
+#seasonbar span.lean { color: #ff9a88; background: #7a302433; }
+#seasonbar span.wet { color: #a8d68a; background: #4d8f3526; }
+#seasonbar span.dry { color: #edd9a8; }
+#seasonbar span.now { opacity: 1; font-weight: bold; background: #ffd75a38; box-shadow: inset 0 -2px #ffd75a; }
+.chart { display: block; width: 100%; height: 100px; background: #0003; border: 1px solid #6a573f; border-radius: 4px; margin: 4px 0 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: #d5c9b1; margin-bottom: 8px; }
+.legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 4px; }
+.ledger-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ledger-table th, .ledger-table td { padding: 3px 6px; border-bottom: 1px solid #6a573f; text-align: right; }
+.ledger-table th:first-child, .ledger-table td:first-child { text-align: left; }
+.ledger-table th { color: #ffd580; }
 #stats { display: flex; flex-wrap: wrap; align-items: center; }
 .stat { display: flex; align-items: center; gap: 7px; padding: 6px 13px; border-right: 1px solid #6a573f; white-space: nowrap; font-size: 14.5px; }
 .stat.policy { border-right: 0; }
@@ -34,6 +48,9 @@ hr { border: 0; border-top: 1px solid #6a573f; margin: 9px 0; }
 #speed button.on { color: #7ee04f; background: #00000045; }
 #monthbar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: #0006; }
 #monthbar i { display: block; height: 100%; width: 0; background: #7ee04f; }
+#cam { position: absolute; left: 8px; bottom: 92px; display: flex; gap: 3px; padding: 3px; border-radius: 6px; }
+#cam button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 4px; background: #0004; font-size: 16px; }
+#cam button:hover { background: #ffffff22; }
 
 #objective { position: absolute; top: var(--top, 36px); left: 50%; transform: translateX(-50%); padding: 5px 16px; border-radius: 0 0 8px 8px; white-space: nowrap; max-width: 62vw; overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
 #objective i { font-style: normal; color: #a8967a; margin: 0 10px; }
@@ -78,6 +95,7 @@ hr { border: 0; border-top: 1px solid #6a573f; margin: 9px 0; }
 .act { background: #6b5132; border: 1px solid #a98a5c; border-radius: 5px; padding: 5px 10px; margin: 3px 0; }
 .buttons .act { margin: 0; flex: 1 1 auto; }
 .act:not(:disabled):hover { background: #84663f; }
+.act.on { background: #8a6a35; opacity: 1; }
 .act.danger { background: #6e2e26; border-color: #a8544a; display: block; width: 100%; }
 label { display: block; margin: 6px 0; }
 select { width: 100%; font: inherit; background: #221a12; color: inherit; border: 1px solid #8a7252; border-radius: 4px; padding: 3px; }
@@ -100,6 +118,10 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
 .dialog .card b { font-size: 17px; }
 .dialog .scroll { max-height: 60vh; text-align: left; }
 .dialog ul { list-style: none; margin: 4px 0 12px; }
+.dialog .slots { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; text-align: left; }
+.dialog .slot { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: #0004; border: 1px solid #7a6446; border-radius: 5px; font-size: 12.5px; }
+.dialog .slot span { flex: 1; }
+.dialog .slot .act { margin: 0; padding: 3px 8px; font-size: 12px; }
 .dialog h4.now { color: #ffd580; }
 .dialog .buttons .act { flex: 0 1 auto; margin: 0 auto; }
 .log p { display: flex; align-items: center; gap: 8px; }
@@ -121,12 +143,17 @@ select { width: 100%; font: inherit; background: #221a12; color: inherit; border
   #menu { left: 0; right: 0; transform: none; justify-content: flex-start; }
   #inspect { left: 8px; right: auto; }
   #inspect .scroll { max-height: 30vh; }
+  #cam { bottom: auto; top: calc(var(--top) + 44px); }
   .stat { padding: 3px 6px; font-size: 12px; }
 }
 @media (max-width: 600px) {
   .cards, .starts { grid-template-columns: 1fr; }
   #tip { white-space: normal; width: 92vw; }
 }
+
+.tech-card { border: 1px solid #355048; border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; background: #162422; }
+.tech-card .row { gap: 8px; flex-wrap: wrap; }
+.tech-card p { margin: 3px 0; }
 
 /* Fit the whole action menu on laptop-width windows. */
 @media (max-width: 1300px) and (min-width: 1001px) {

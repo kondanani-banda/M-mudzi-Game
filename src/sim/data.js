@@ -58,6 +58,7 @@ export const CATEGORIES = {
   farming: 'Farming / Agri',
   water: 'Water & Sanitation',
   commerce: 'Commerce / Mills',
+  materials: 'Materials Chain',
   services: 'Services / Clinic',
 };
 
@@ -71,7 +72,7 @@ export const BUILDINGS = {
     desc: 'Plastered main-street blocks with rooftop solar.' },
 
   field: { cat: 'farming', name: 'Crop Field', w: 6, h: 5, cost: 80000, time: 1, workers: 25, tier: 1,
-    desc: 'Choose a crop. Planted Nov–Dec, harvested from April.' },
+    desc: 'Choose a crop. Planted Nov–Dec, harvested from April. Rotate crops or rest fallow to keep soil fertile.' },
   crib: { cat: 'farming', name: 'Grain Crib (Nkhokwe)', w: 2, h: 2, cost: 60000, time: 1, storage: 12000, tier: 1,
     desc: 'Raised store that cuts pest and rot losses.' },
   silo: { cat: 'farming', name: 'Community Silo', w: 3, h: 3, cost: 1800000, bricks: 6000, time: 2, storage: 60000, tier: 2,
@@ -133,6 +134,9 @@ export const BUILDINGS = {
     desc: 'Keeps teenagers learning close to home.' },
   hospital: { cat: 'services', name: 'District Hospital', w: 6, h: 5, cost: 14000000, bricks: 45000, time: 4, workers: 60, upkeep: 350000, health: 6000, tier: 3,
     desc: 'Full district health services.' },
+  monument: { cat: 'services', name: 'Boma Heritage Tower', w: 5, h: 5, cost: 24000000, bricks: 60000, time: 6,
+    workers: 40, upkeep: 250000, unique: true, tier: 3,
+    desc: 'A landmark tower for the whole district. Hold it standing for 12 months for a Heritage Victory; +20 happiness and +15% levy income.' },
 };
 
 export const TIERS = [
@@ -159,3 +163,174 @@ export const TIERS = [
 ];
 
 export const PAVE_COST = 9000000;
+
+// Service radius in map tiles; coverage falls off toward the edge.
+export const COVERAGE = {
+  well: 11, borehole: 14, solarpump: 18, kiosk: 24,
+  latrine: 11,
+  clinic: 16, hospital: 26,
+  school: 17, brickschool: 20, secondary: 24,
+  police: 16, hall: 14,
+  stalls: 12, market: 20,
+};
+
+export const SERVICE_GROUPS = {
+  water: ['well', 'borehole', 'solarpump', 'kiosk'],
+  sanitation: ['latrine'],
+  health: ['clinic', 'hospital'],
+  education: ['school', 'brickschool', 'secondary'],
+  security: ['police', 'hall'],
+  commerce: ['stalls', 'market', 'golosale', 'chigayo'],
+};
+
+export const SURNAMES = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe',
+  'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo', 'Chikwawa', 'Nkhoma', 'Soko', 'Mchengautu'];
+
+export const ROAD_DEFS = {
+  road: { name: 'Feeder Road', w: 1, h: 1, cost: 45000,
+    desc: 'Dirt track linking farms and compounds to the main road. Improves farm-gate prices and travel.' },
+  bridge: { name: 'Timber Bridge', w: 1, h: 1, cost: 350000,
+    desc: 'Spans a river tile between two banks. Connects fields across the water.' },
+};
+
+// Materials chain: local poles/thatch -> kiln bricks -> workshop cement & iron sheets.
+export const MATERIALS = {
+  poles: { name: 'Poles & Thatch', icon: '🌾', desc: 'Cut from woodlots; used for huts, cribs, fields and schools.' },
+  bricks: { name: 'Kiln Bricks', icon: '🧱', desc: 'Fired by a Brick Kiln from forest wood; used for masonry.' },
+  cement: { name: 'Cement', icon: '🧱', desc: 'Made at a Cement Works from kiln bricks and cash; needed for clinics and secondary schools.' },
+  iron: { name: 'Iron Sheets', icon: '🏭', desc: 'Rolled at a Workshop from cement and cash; used for factories, mills and the boma.' },
+};
+
+// Cost in production materials per building type (money is still paid as before).
+export const MATERIAL_COST = {
+  hut: { poles: 4 }, crib: { poles: 3 }, silo: { poles: 2 },
+  field: { poles: 1 }, well: { poles: 3 }, borehole: { poles: 4 },
+  solarpump: { poles: 4 }, latrine: { poles: 2 }, school: { poles: 5 },
+  woodlot: { poles: 1 }, kraal: { poles: 5 }, brickhouse: { bricks: 120 },
+  townblock: { bricks: 220 }, clinic: { bricks: 100, cement: 4 }, hospital: { bricks: 220, cement: 12 },
+  brickschool: { bricks: 180 }, secondary: { bricks: 200, cement: 6 }, stalls: { poles: 4 },
+  market: { bricks: 180, cement: 5 }, chigayo: { bricks: 100, iron: 5 }, kiln: { bricks: 60 },
+  fishery: { poles: 4 }, factory: { bricks: 240, cement: 8, iron: 10 },
+  ginnery: { bricks: 160, iron: 6 }, tobaccobarn: { bricks: 90, iron: 4 },
+  depot: { bricks: 140, iron: 6 }, solargrid: { bricks: 56, iron: 8 },
+  police: { bricks: 120, cement: 4 }, hall: { bricks: 180, iron: 6 },
+  golosale: { bricks: 40 }, tailor: { bricks: 40 }, bikeshop: { bricks: 30 },
+  mobilemoney: { bricks: 20 }, auction: { bricks: 250 }, kiosk: { bricks: 20, cement: 4 },
+  cementworks: { bricks: 80 }, workshop: { bricks: 80, cement: 4 },
+  monument: { bricks: 400, cement: 30, iron: 40 },
+};
+
+export const MATERIAL_BUILDINGS = {
+  cementworks: { cat: 'commerce', name: 'Cement Works', w: 4, h: 3, cost: 2400000, time: 2,
+    workers: 25, income: 120000, tier: 2, needs: { bricks: 400 },
+    makes: { cement: 12 }, upkeep: 40000,
+    desc: 'Fires kiln bricks into cement: +12 cement per month.' },
+  workshop: { cat: 'commerce', name: 'Iron Sheet Workshop', w: 4, h: 3, cost: 4200000, time: 2,
+    workers: 30, income: 180000, tier: 2, needs: { cement: 4 },
+    makes: { iron: 8 }, upkeep: 60000,
+    desc: 'Rolls iron roofing sheets: +8 sheets per month.' },
+};
+
+// Age-of-Empires-style research: prerequisites, research time and mutually exclusive branches.
+export const TECH = {
+  thatch_craft: { name: 'Improved Thatch', era: 1, cost: 120000, months: 2, branch: 'building',
+    desc: '+20 housing in every traditional compound and 20% cheaper huts.' },
+  brick_tech: { name: 'Kiln Brickmaking', era: 1, cost: 400000, months: 2, branch: 'building',
+    needs: ['kiln'], desc: '+25% bricks from kilns and 15% fewer bricks needed for masonry.' },
+  village_granary: { name: 'Raised Granary Craft', era: 1, cost: 180000, months: 1, needs: ['crib'],
+    desc: 'Raised nkhokwe design cuts storage losses by 25%.' },
+  oxen_tech: { name: 'Oxen Husbandry', era: 1, cost: 250000, months: 2, branch: 'tillage',
+    needs: ['kraal'], desc: 'Mare, draft and ridging teams cut field labour by 10%.' },
+  literacy: { name: 'Community Literacy', era: 2, cost: 600000, months: 2, needs: ['school'],
+    desc: '+10% education and +5 happiness across the village.' },
+  coop_tech: { name: 'Village Cooperative', era: 2, cost: 800000, months: 2, needs: ['hall'],
+    desc: '+5% on all crop sales and 25% larger VSLA lending pool.' },
+  solar_tech: { name: 'Solar Electrification', era: 2, cost: 1200000, months: 2, branch: 'energy',
+    needs: ['solargrid'], desc: '+25% solar mini-grid income and 25% less mill diesel.' },
+  diesel_tech: { name: 'Diesel Engine Tuning', era: 2, cost: 700000, months: 2, branch: 'energy',
+    needs: ['chigayo'], desc: '+15% maize mill income and 40% less diesel burned.' },
+  tractor_tech: { name: 'Tractor Mechanics', era: 2, cost: 900000, months: 2, branch: 'tillage',
+    needs: ['depot'], desc: 'Small tractor yields a further +10% on every harvest.' },
+  irrigation_tech: { name: 'Treadle Irrigation', era: 2, cost: 1400000, months: 3, needs: ['borehole'],
+    desc: 'Irrigation costs 25% less and dimba harvests yield +15%.' },
+  sanitation_tech: { name: 'Clean Water & Latrines', era: 2, cost: 850000, months: 2, branch: 'health',
+    needs: ['latrine'], desc: '+30% sanitation capacity from VIP latrines.' },
+  health_tech: { name: 'Community Health Workers', era: 2, cost: 1100000, months: 2, branch: 'health',
+    needs: ['clinic'], desc: '+25% care capacity from clinics and hospitals.' },
+  processing_tech: { name: 'Agro-Processing Skills', era: 3, cost: 2500000, months: 3, needs: ['market'],
+    desc: '+25% factory income and +5% on tobacco and cotton.' },
+  civic_tech: { name: 'District Civic Pride', era: 3, cost: 3000000, months: 3, needs: ['secondary'],
+    desc: '+8 happiness and +15% market levy income.' },
+};
+
+export const TECH_BRANCHES = { building: 'Building', tillage: 'Tillage', energy: 'Power',
+  health: 'Health' };
+
+// Functional occupations: households take roles at completed workplaces and provide
+// a village-wide bonus scaled by how many people actually do that job.
+export const SPECIALTIES = {
+  Teacher: { needs: ['school', 'brickschool', 'secondary'], desc: '+education from resident teachers' },
+  Nurse: { needs: ['clinic', 'hospital'], desc: '+care capacity from resident nurses' },
+  Trader: { needs: ['stalls', 'market', 'golosale'], desc: '+sale prices from local traders' },
+  Miller: { needs: ['chigayo'], desc: '+mill income from skilled millers' },
+  Fisher: { needs: ['fishery'], desc: '+chambo catch from fishers' },
+  Herder: { needs: ['kraal'], desc: '+herd carrying capacity from herders' },
+  'Police officer': { needs: ['police'], desc: '+security from resident officers' },
+  Artisan: { needs: ['kiln', 'cementworks', 'workshop'], desc: '+construction gang speed' },
+  'Factory worker': { needs: ['factory'], desc: '+factory output' },
+};
+
+// The Great Boma Campaign: a guided three-act quest with grants at each stage.
+export const CAMPAIGN_STAGES = [
+  { title: 'Act I — Roots of the Village',
+    desc: 'Sink a clean borehole, open a clinic and a primary school, and welcome 350 residents.',
+    check: (s) => ['borehole', 'clinic', 'school'].every((t) => s.buildings.some((b) => b.type === t && b.progress >= 1)) && s.pop >= 350,
+    reward: 2500000 },
+  { title: 'Act II — Trade & Craft',
+    desc: 'Build a Covered Marketplace, a Cement Works and an Iron Sheet Workshop to reach tier 3.',
+    check: (s) => ['market', 'cementworks', 'workshop'].every((t) => s.buildings.some((b) => b.type === t && b.progress >= 1)) && s.tier >= 3,
+    reward: 6000000 },
+  { title: 'Act III — The Heritage Boma',
+    desc: 'Raise the Boma Heritage Tower and keep it standing for 12 months.',
+    check: (s) => s.wonderVictory === true,
+    reward: 0 },
+];
+
+// Civic campaigns: deliberate, time-limited counterplay against hazards and slumps.
+export const CIVIC = {
+  cleanup: { name: 'Sanitation Cleanup Drive', cost: 220000, months: 3, cooldown: 9,
+    desc: '+12 sanitation coverage and lower cholera risk for 3 months.' },
+  literacyDrive: { name: 'Adult Literacy Classes', cost: 300000, months: 3, cooldown: 9,
+    desc: '+10 education and +4 happiness while classes run.' },
+  marketInspect: { name: 'Market Inspection & Weights', cost: 180000, months: 2, cooldown: 6,
+    desc: '+4% on all crop sales and softer price shocks for 2 months.' },
+  grainRelease: { name: 'Community Grain Relief', cost: 350000, months: 0, cooldown: 6,
+    desc: 'Immediately halve current hunger and lift food happiness.' },
+};
+
+export const LEVIES = [
+  { name: 'None (0%)', income: 1, happiness: 0 },
+  { name: 'Modest (4%)', income: 1.18, happiness: -4 },
+  { name: 'High (8%)', income: 1.36, happiness: -8 },
+];
+
+export const POLICY_OFFERS = {
+  extension: { name: 'Extension Officers', cost: 450000, upkeep: 45000, tier: 1,
+    desc: 'Agricultural officers visit fields: +8% yields and better fertiliser use.' },
+  grainBank: { name: 'Community Granary', cost: 900000, upkeep: 30000, tier: 1,
+    desc: 'Shared storage management halves spoilage and cuts ADMARC maize prices by 10%.' },
+  insurance: { name: 'Crop Insurance Scheme', cost: 300000, upkeep: 60000, tier: 1,
+    desc: 'Payouts when drought or fall armyworm strikes, to keep families fed.' },
+};
+
+// In-place building upgrades; 35% of the old structure's value is salvaged.
+export const UPGRADES = {
+  hut: 'brickhouse',
+  brickhouse: 'townblock',
+  well: 'borehole',
+  borehole: 'solarpump',
+  crib: 'silo',
+  stalls: 'market',
+  school: 'brickschool',
+  clinic: 'hospital',
+};

@@ -5,7 +5,7 @@
 // village stays cheap to render. Their transforms are written into the instance
 // matrices each frame.
 import * as THREE from 'three';
-import { BUILDINGS } from '../sim/data.js';
+import { BUILDINGS, MATERIAL_BUILDINGS, SURNAMES } from '../sim/data.js';
 import { MAP_H, MAP_W, ROADS, T, terrainAt } from '../sim/map.js';
 import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
 
@@ -57,7 +57,14 @@ function personGeometry(seed, child) {
 function animalGeometry(kind, colour) {
   reseed(colour * 41 + 7);
   const k = new Kit();
-  if (kind === 'goat') {
+  if (kind === 'cow') {
+    const c = ['#8a5a32', '#e6dfd0', '#3b2b20'][colour % ANIMAL_COLOURS];
+    k.box(0, 0.24, 0, 0.48, 0.26, 0.2, c);
+    k.box(0.28, 0.32, 0, 0.15, 0.15, 0.13, c);
+    for (const x of [-0.17, 0.17]) for (const z of [-0.07, 0.07]) k.box(x, 0, z, 0.036, 0.14, 0.036, c);
+    k.rod([0.34, 0.37, -0.05], [0.4, 0.44, -0.1], 0.018, '#d8cdb4');
+    k.rod([0.34, 0.37, 0.05], [0.4, 0.44, 0.1], 0.018, '#d8cdb4');
+  } else if (kind === 'goat') {
     const c = ['#d8cbb4', '#4a3222', '#94704e'][colour % ANIMAL_COLOURS];
     k.box(0, 0.12, 0, 0.27, 0.14, 0.12, c);
     k.box(0.16, 0.22, 0, 0.1, 0.11, 0.08, c);
@@ -167,7 +174,7 @@ const costBuf = new Float64Array(PATH_SIZE);
 const prevBuf = new Int32Array(PATH_SIZE);
 const settledBuf = new Uint8Array(PATH_SIZE);
 
-export function findPath(blocked, from, to) {
+export function findPath(blocked, from, to, roads) {
   const clampX = (v) => Math.max(0, Math.min(MAP_W - 1, Math.floor(v) || 0));
   const clampZ = (v) => Math.max(0, Math.min(MAP_H - 1, Math.floor(v) || 0));
   const start = clampZ(from[1]) * MAP_W + clampX(from[0]);
@@ -195,7 +202,7 @@ export function findPath(blocked, from, to) {
       if (settled[n]) continue;
       const t = terrainAt(x, z);
       if (t === T.WATER) continue;
-      let step = t === T.ROAD || t === T.BRIDGE ? 0.6 : t === T.HILL ? 3 : 1;
+      let step = t === T.ROAD || t === T.BRIDGE || roads?.has(n) ? 0.6 : t === T.HILL ? 3 : 1;
       if (blocked.has(n) && n !== goal) step += 12;
       const next = cost[cur] + step * (dx && dz ? 1.414 : 1);
       if (next < cost[n]) {
@@ -291,12 +298,14 @@ export class Agents {
     this.traffic = [];
     this.animals = [];
     this.people = new InstancePool(this.group, MAX_VILLAGERS, (vi) => personGeometry(vi + 1, vi % 4 === 3));
-    this.wild = new InstancePool(this.group, MAX_ANIMALS, (vi) => animalGeometry(vi < ANIMAL_COLOURS ? 'goat' : 'chicken', vi % ANIMAL_COLOURS));
+    this.wild = new InstancePool(this.group, MAX_ANIMALS, (vi) => animalGeometry(vi < ANIMAL_COLOURS ? 'goat' : vi < ANIMAL_COLOURS * 2 ? 'chicken' : 'cow', vi % ANIMAL_COLOURS));
     this.clock = DAY_SECONDS * 0.3;
     this.keys = { layout: '', fleet: '', pop: -1 };
     this.limits = { villagers: MAX_VILLAGERS, animals: MAX_ANIMALS };
     this.places = null;
     this.blocked = new Set();
+    this.roads = new Set();
+    this.families = [];
   }
 
   get hour() {
@@ -311,6 +320,8 @@ export class Agents {
     this.keys = { layout: '', fleet: '', pop: -1 };
     this.places = null;
     this.blocked = new Set();
+    this.roads = new Set();
+    this.families = [];
   }
 
   // Meshes are merged per vehicle, so their geometries must be released by hand.
@@ -342,7 +353,7 @@ export class Agents {
 
   // A spot just outside a building's front, or inside it for open areas.
   spot(b) {
-    const d = BUILDINGS[b.type];
+    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
     const open = ['field', 'stalls', 'woodlot', 'kraal', 'market'].includes(b.type);
     if (open) return [b.x + 0.6 + Math.random() * (d.w - 1.2), b.z + 0.6 + Math.random() * (d.h - 1.2)];
     return [b.x + 0.3 + Math.random() * (d.w - 0.6), b.z + d.h + 0.1 + Math.random() * 0.6];
@@ -354,11 +365,16 @@ export class Agents {
     const layout = state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}${b.broken ? 'x' : ''}`).join();
     const fleet = `${state.transport}|${state.plough}|${state.tier}`;
     const pop = Math.round(state.pop / 25);
+    const h = state.herd || { cattle: 10, goats: 24, chickens: 50 };
+    const herd = `${Math.round(h.cattle / 3)}:${Math.round(h.goats / 6)}`;
     const layoutChanged = layout !== this.keys.layout;
     const fleetChanged = fleet !== this.keys.fleet;
     const popChanged = pop !== this.keys.pop;
-    if (!layoutChanged && !fleetChanged && !popChanged) return;
-    this.keys = { layout, fleet, pop };
+    const herdChanged = herd !== this.keys.herd;
+    if (!layoutChanged && !fleetChanged && !popChanged && !herdChanged) return;
+    this.keys = { layout, fleet, pop, herd };
+    this.families = state.families || [];
+    this.roads = new Set([...(state.roads || []), ...(state.bridges || [])].map(([x, z]) => z * MAP_W + x));
 
     const ready = state.buildings.filter((b) => b.progress >= 1);
     const of = (...types) => ready.filter((b) => types.includes(b.type));
@@ -374,7 +390,7 @@ export class Agents {
       const blocked = new Set();
       for (const b of state.buildings) {
         if (['field', 'stalls', 'woodlot', 'market'].includes(b.type)) continue;
-        const d = BUILDINGS[b.type];
+        const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
         for (let z = b.z; z < b.z + d.h; z++) for (let x = b.x; x < b.x + d.w; x++) blocked.add(z * MAP_W + x);
       }
       this.blocked = blocked;
@@ -386,7 +402,7 @@ export class Agents {
 
     if (fleetChanged || !this.traffic.length) this.makeFleet(state);
 
-    if (layoutChanged) this.makeAnimals(of('hut', 'kraal', 'crib'));
+    if (layoutChanged || herdChanged) this.makeAnimals(of('hut', 'kraal', 'crib'), h);
 
     // Re-home villagers whose compound has been demolished, so nobody keeps
     // walking to a house that no longer exists.
@@ -418,7 +434,7 @@ export class Agents {
 
   // Keeps the live animals with their own yards; only lost yards lose stock, so
   // placing a hut does not teleport the whole flock.
-  makeAnimals(yards) {
+  makeAnimals(yards, herd = { cattle: 10, goats: 24, chickens: 50 }) {
     const alive = new Set(yards.map((b) => b.id));
     for (let i = this.animals.length - 1; i >= 0; i--) {
       if (alive.has(this.animals[i].yardId)) continue;
@@ -429,15 +445,20 @@ export class Agents {
     while (this.animals.length > wanted) this.wild.remove(this.animals.pop());
     while (yards.length && this.animals.length < wanted) {
       const home = yards[this.animals.length % yards.length];
-      const a = this.stock(home, this.animals.length);
+      const a = this.stock(home, this.animals.length, herd);
       a.yardId = home.id;
       this.animals.push(this.wild.add(a.variant, a));
     }
   }
 
-  stock(home, i) {
-    const kind = home.type === 'kraal' || i % 5 === 0 ? 'goat' : 'chicken';
-    const a = { variant: (kind === 'goat' ? 0 : ANIMAL_COLOURS) + (i % ANIMAL_COLOURS) };
+  stock(home, i, herd) {
+    const total = Math.max(1, herd.cattle + herd.goats + herd.chickens);
+    const cattle = Math.round(MAX_ANIMALS * herd.cattle / total);
+    const goats = Math.round(MAX_ANIMALS * herd.goats / total);
+    let kind = 'chicken', base = ANIMAL_COLOURS;
+    if (i < cattle) { kind = 'cow'; base = ANIMAL_COLOURS * 2; }
+    else if (i < cattle + goats) { kind = 'goat'; base = 0; }
+    const a = { variant: base + (i % ANIMAL_COLOURS) };
     this.placeAnimal(a, home);
     return a;
   }
@@ -457,9 +478,11 @@ export class Agents {
     const homes = this.places.home;
     const home = homes.length ? homes[i % homes.length] : null;
     const pos = home ? this.spot(home) : [28, 28];
+    const family = this.families[i % Math.max(1, this.families.length)] || null;
     const v = {
       child, home, pos, path: [], wait: Math.random() * 3, step: 0, face: 0, bob: 0,
-      name: `${FIRST[(i * 7) % FIRST.length]} ${LAST[(i * 5) % LAST.length]}`,
+      name: `${FIRST[(i * 7) % FIRST.length]} ${family?.surname || LAST[(i * 5) % LAST.length]}`,
+      family,
       age: child ? 6 + (i % 9) : 18 + ((i * 13) % 45),
       activity: 'At home', speed: 1.1 + Math.random() * 0.5,
     };
@@ -490,7 +513,7 @@ export class Agents {
     if (!place) [place, activity] = [v.home, kind === 'school' ? 'At home (no school yet)' : 'Helping at home'];
     v.activity = activity;
     const to = place ? this.spot(place) : [24 + Math.random() * 12, 24 + Math.random() * 10];
-    v.path = findPath(this.blocked, v.pos, to);
+    v.path = findPath(this.blocked, v.pos, to, this.roads);
   }
 
   pick(raycaster) {

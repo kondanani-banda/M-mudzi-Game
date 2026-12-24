@@ -1,7 +1,7 @@
 // The 3D world: terrain, river, vegetation, buildings, weather and camera.
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
-import { BUILDINGS, isRainy } from '../sim/data.js';
+import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isRainy } from '../sim/data.js';
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
@@ -173,6 +173,18 @@ export class World {
     this.makeMountains();
     this.makeVegetation();
     this.makeBridge();
+    this.coverRing = new THREE.Mesh(new THREE.RingGeometry(0.982, 1, 64),
+      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
+    this.coverRing.rotation.x = -Math.PI / 2;
+    this.coverRing.visible = false;
+    this.ghostCover = false;
+    this.pinGroup = new THREE.Group();
+    this.pinKey = '';
+    this.pinGeo = new THREE.ConeGeometry(0.42, 1.1, 6);
+    this.pinMats = Object.fromEntries(Object.entries({
+      repair: '#ff4a3a', build: '#52e06a', water: '#4aa3e0', food: '#f0c53a', farm: '#e0574a',
+    }).map(([k, color]) => [k, new THREE.MeshBasicMaterial({ color })]));
+    this.scene.add(this.coverRing, this.pinGroup);
     this.makeRain();
     this.makeGhost();
     this.makeSmoke();
@@ -342,10 +354,26 @@ export class World {
     return { dry, wet };
   }
 
-  paintTerrain(rainy) {
+  paintTerrain(rainy, state) {
     this.palettes ??= this.buildTerrainPalettes();
     const col = this.ground.geometry.attributes.color;
-    col.array.set(rainy ? this.palettes.wet : this.palettes.dry);
+    const arr = col.array;
+    arr.set(rainy ? this.palettes.wet : this.palettes.dry);
+    const roads = state?.roads || [];
+    const bridges = state?.bridges || [];
+    if (roads.length || bridges.length) {
+      const pos = this.ground.geometry.attributes.position;
+      const roadC = new THREE.Color(state.paved ? '#4a4a4a' : rainy ? '#bc7248' : '#d08c5c');
+      const bridgeC = new THREE.Color('#8a6645');
+      const roadSet = new Set(roads.map(([x, z]) => z * MAP_W + x));
+      const bridgeSet = new Set(bridges.map(([x, z]) => z * MAP_W + x));
+      for (let i = 0; i < pos.count; i++) {
+        const key = Math.floor(pos.getZ(i)) * MAP_W + Math.floor(pos.getX(i));
+        const c = bridgeSet.has(key) ? bridgeC : roadSet.has(key) ? roadC : null;
+        if (!c) continue;
+        arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b;
+      }
+    }
     col.needsUpdate = true;
   }
 
@@ -450,7 +478,7 @@ export class World {
     // made this a multi-millisecond hitch every time the forest changed.
     const covered = new Set();
     for (const b of state.buildings) {
-      const d = BUILDINGS[b.type];
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       for (let z = Math.floor(b.z - 0.7); z <= Math.floor(b.z + d.h + 0.7); z++) {
         for (let x = Math.floor(b.x - 0.7); x <= Math.floor(b.x + d.w + 0.7); x++) {
           if (x >= 0 && x < MAP_W && z >= 0 && z < MAP_H) covered.add(z * MAP_W + x);
@@ -483,7 +511,7 @@ export class World {
   // hitch on phones; this touches only the plants in that footprint.
   coverFootprint(b) {
     if (!this.vegTiles) return;
-    const d = BUILDINGS[b.type];
+    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
     if (!d) return;
     const zero = this.zeroMatrix ?? (this.zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0));
     for (let z = Math.floor(b.z - 0.7); z <= Math.floor(b.z + d.h + 0.7); z++) {
@@ -581,11 +609,26 @@ export class World {
     this.scene.add(this.ghost, this.grid, this.select);
   }
 
+  setCoverRing(type, cx, cz) {
+    const group = Object.entries(SERVICE_GROUPS).find(([, list]) => list.includes(type))?.[0];
+    const color = { water: '#4aa3e0', sanitation: '#b7d76a', health: '#e0574a',
+      education: '#8fdc5a', security: '#f0c53a', commerce: '#e3a84a' }[group] || '#4aa3e0';
+    this.coverRing.material.color.set(color);
+    this.coverRing.position.set(cx, 0.09, cz);
+    this.coverRing.scale.setScalar(COVERAGE[type]);
+    this.coverRing.visible = true;
+  }
+
   showGhost(type, x, z, ok) {
     this.grid.visible = Boolean(type);
     this.ghost.visible = Boolean(type) && x !== null;
+    this.ghostCover = Boolean(type && x !== null && COVERAGE[type]);
+    if (this.ghostCover) {
+      const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type];
+      this.setCoverRing(type, x + d.w / 2, z + d.h / 2);
+    } else this.coverRing.visible = false;
     if (!this.ghost.visible) return;
-    const d = BUILDINGS[type];
+    const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type] || ROAD_DEFS[type];
     this.ghost.scale.set(d.w, 1, d.h);
     this.ghost.position.set(x + d.w / 2, 0.2, z + d.h / 2);
     if (this.ghostOk !== ok) {
@@ -596,8 +639,12 @@ export class World {
 
   showSelection(b) {
     this.select.visible = Boolean(b);
+    if (b && COVERAGE[b.type]) {
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+      this.setCoverRing(b.type, b.x + d.w / 2, b.z + d.h / 2);
+    } else if (!this.ghostCover) this.coverRing.visible = false;
     if (!b) return;
-    const d = BUILDINGS[b.type];
+    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
     this.select.scale.set(d.w, 1, d.h);
     this.select.position.set(b.x + d.w / 2, 0.12, b.z + d.h / 2);
   }
@@ -605,11 +652,24 @@ export class World {
   // Brings meshes in line with the simulation state.
   sync(state) {
     const rainy = isRainy(state.month);
-    if (rainy !== this.wet) {
+    const roadKey = `${(state.roads?.length || 0)}|${(state.bridges?.length || 0)}`;
+    if (rainy !== this.wet || roadKey !== this.roadKey) {
       this.wet = rainy;
-      this.paintTerrain(rainy);
+      this.roadKey = roadKey;
+      this.paintTerrain(rainy, state);
+      this.syncBridges(state);
       const tuft = this.vegetation.find((v) => v.kind === 'tuft').mesh;
       tuft.material.color.set(rainy ? '#8fae45' : '#c9ab5c');
+    }
+    const pinKey = (state.pins || []).map((p) => `${p.x},${p.z},${p.kind}`).join(';');
+    if (pinKey !== this.pinKey) {
+      this.pinKey = pinKey;
+      this.pinGroup.clear();
+      for (const p of state.pins || []) {
+        const cone = new THREE.Mesh(this.pinGeo, this.pinMats[p.kind] || this.pinMats.repair);
+        cone.position.set(p.x, heightAt(p.x, p.z) + 1.0, p.z);
+        this.pinGroup.add(cone);
+      }
     }
     const seen = new Set();
     const added = [];
@@ -617,7 +677,7 @@ export class World {
     this.chimneys = [];
     for (const b of state.buildings) {
       seen.add(b.id);
-      const def = BUILDINGS[b.type];
+      const def = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       // Construction progress only matters at quarter steps: rebuilding on every
       // tick of the bar would re-merge the chunk over and over.
       const key = `${b.type}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
@@ -660,6 +720,22 @@ export class World {
       this.needFullVegetation = false;
       if (full) this.placeVegetation(state);
       else for (const b of added) this.coverFootprint(b);
+    }
+  }
+
+  syncBridges(state) {
+    if (!this.bridgeGroup) {
+      this.bridgeGroup = new THREE.Group();
+      this.bridgeDeck = new THREE.BoxGeometry(1.06, 0.12, 1.06);
+      this.bridgeMat = new THREE.MeshLambertMaterial({ color: '#8a6645' });
+      this.scene.add(this.bridgeGroup);
+    }
+    this.bridgeGroup.clear();
+    for (const [x, z] of state.bridges || []) {
+      const m = new THREE.Mesh(this.bridgeDeck, this.bridgeMat);
+      m.position.set(x + 0.5, -0.06, z + 0.5);
+      m.receiveShadow = true;
+      this.bridgeGroup.add(m);
     }
   }
 
@@ -736,7 +812,7 @@ export class World {
     }
     const p = this.groundPoint(clientX, clientY);
     return p && state.buildings.find((b) => {
-      const d = BUILDINGS[b.type];
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
       return p.x >= b.x && p.x < b.x + d.w && p.z >= b.z && p.z < b.z + d.h;
     });
   }
