@@ -324,7 +324,7 @@ export class HUD {
       <div class="buttons">${hasSave ? btn('load', 'Continue saved game') : ''}${inGame ? btn('save', 'Save game') : ''}${inGame ? btn('closeModal', 'Resume') : ''}</div>
       <div class="buttons gfx"><span>Graphics:</span>${['auto', 'low', 'medium', 'high'].map((q) => btn('quality', q[0].toUpperCase() + q.slice(1), { arg: q, cls: q === gfx.preference ? 'chosen' : '' })).join('')}</div>
       <p class="dim">Running at ${gfx.level} detail${gfx.fps ? ` · ${gfx.fps} frames a second` : ''} · ${esc(gfx.gpu)}</p>
-      ${gfx.softwareGpu ? '<p class="warn">Your graphics chip is not being used, so the game will be slow. Update the graphics driver, then restart.</p>' : ''}
+      ${gfx.softwareGpu ? '<p class="warn">Your graphics chip is not being used, so the game will be slow. On a computer, update the graphics driver and restart; on a phone, close other apps.</p>' : ''}
       <p class="dim">Drag to pan · right-drag to orbit · scroll to zoom · Q/E rotate · click buildings and villagers to inspect<br>Space pause · 1/2/3 speed · Esc cancel · Home reset view</p>`);
   }
 }
