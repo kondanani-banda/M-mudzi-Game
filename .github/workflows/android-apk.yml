@@ -61,6 +61,13 @@ jobs:
           target: google_apis
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash scripts/android-smoke.sh
+      - name: Publish the smoke-test screen as run notes
+        if: always() && hashFiles('android-smoke.png') != ''
+        run: |
+          which convert || { sudo apt-get update && sudo apt-get install -y imagemagick; }
+          convert android-smoke.png -resize 640x -quality 55 small.jpg
+          ls -l android-smoke.png small.jpg
+          base64 -w 0 small.jpg | fold -w 4000 | head -9 | awk '{ printf "::notice title=shot%d::%s\n", NR, $0 }'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
