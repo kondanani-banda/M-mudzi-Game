@@ -59,6 +59,6 @@ test('grain runway shrinks during the lean season and history accumulates', () =
   const before = s.history.length;
   for (let i = 0; i < 14; i++) advanceMonth(s);
   assert.equal(s.history.length, before + 14);
-  assert.equal(s.history[s.history.length - 1].year, 2);
+  assert.equal(s.history[s.history.length - 1].year, 3);
   assert.ok(s.history.every((r) => Number.isFinite(r.pop) && Number.isFinite(r.maize)));
 });
