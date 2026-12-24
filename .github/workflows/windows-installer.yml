@@ -1,0 +1,49 @@
+name: Windows installer
+
+on:
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Build installer
+        run: npm run installer
+
+      - name: Install silently and launch the installed game
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist-installer/Mmudzi-Setup-*.exe
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter Mmudzi.exe | Select-Object -First 1
+          if (-not $exe) { throw 'Mmudzi.exe was not installed' }
+          $run = Start-Process $exe.FullName -ArgumentList '--smoke-test','--enable-logging' -PassThru -Wait -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt, err.txt
+          if ($run.ExitCode -ne 0) { throw "Smoke test exited with code $($run.ExitCode)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mmudzi-Windows-installer
+          path: dist-installer/Mmudzi-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Attach installer to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" (Get-Item dist-installer/Mmudzi-Setup-*.exe).FullName --clobber

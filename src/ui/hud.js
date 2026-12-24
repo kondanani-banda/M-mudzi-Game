@@ -5,6 +5,8 @@ import {
 } from '../sim/data.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
+import { COUNTRY_PANELS, lessonDialog } from './country.js';
+import { challengeStatus } from '../sim/nation.js';
 
 const { fmt } = sim;
 const money = (n) => (n >= 1e7 ? `MK ${(n / 1e6).toFixed(1)}M` : `MK ${fmt(n)}`);
@@ -24,6 +26,10 @@ const MENU = [
   { title: 'Tech & Upgrades', items: [
     ['irrigation', 'irrigation', 'Irrigation'], ['energy', 'solar', 'Solar Grid'], ['kiln', 'kiln', 'Brick Kiln'],
     ['finance', 'micro', 'Microfinance'],
+  ] },
+  { title: 'Malawi & Neighbours', items: [
+    ['problems', 'star', 'Problems &<br>Solutions'], ['government', 'calendar', 'Government'], ['lessons', 'info', 'Lessons'],
+    ['villages', 'people', 'Other<br>Villages'],
   ] },
 ];
 
@@ -76,7 +82,7 @@ const PANELS = {
     ${s.tier >= 3 ? (s.paved ? '<p class="up">The main road is paved.</p>' : btn('flag', `Pave the main road — MK ${fmt(PAVE_COST)}`, { arg: 'paved', off: s.money < PAVE_COST })) : ''}`],
   fisp: (s) => ['FISP / AIP Input Subsidy', `<div class="row"><span>Vouchers left</span><b>${s.vouchers} bags</b></div>
     <div class="row"><span>Fertilizer in store</span><b>${s.fertiliser} bags</b></div>
-    <p class="dim">Each field uses ${sim.BAGS_PER_FIELD} bags (+50% yield over none). New vouchers arrive every October.</p>
+    <p class="dim">Each field uses ${sim.fieldBags(s)} bags (+50% yield over none). New vouchers arrive every October.</p>
     <div class="buttons">${btn('fert', `6 bags subsidised — MK ${fmt(6 * sim.FERT_SUBSIDISED)}`, { arg: '6:1', off: s.vouchers < 6 })}
     ${btn('fert', `6 bags commercial — MK ${fmt(6 * sim.fertiliserPrice(s, false))}`, { arg: '6:0' })}</div>`],
   community: (s) => {
@@ -90,7 +96,7 @@ const PANELS = {
     ${s.irrigation ? '<p class="up">Irrigation is running.</p>' : btn('flag', 'Install — MK 1,600,000', { arg: 'irrigation', off: s.tier < 2 || s.money < 1600000 })}
     ${s.tier < 2 ? '<p class="dim">Unlocks at tier 2.</p>' : ''}`],
   energy: (s) => ['Energy', `<p>${s.power ? '<span class="up">The solar mini-grid is live.</span>' : 'No electricity yet: the mill runs on diesel.'}</p>
-    <div class="row"><span>Diesel</span><b>${fmt(s.fuel)} L</b></div>${btn('fuel', `Buy 240 L — MK ${fmt(240 * sim.FUEL_PRICE)}`, { arg: 240 })}
+    <div class="row"><span>Diesel</span><b>${fmt(s.fuel)} L</b></div>${btn('fuel', `Buy 240 L — MK ${fmt(240 * sim.fuelPrice(s))}`, { arg: 240 })}
     <hr>${buildCard(s, 'solargrid')}<hr>${upgradeRow(s, 'energy', ENERGY, 'energy')}`],
   kiln: (s) => ['Brick Kiln (Njilika)', `<div class="row"><span>Burnt bricks</span><b>${fmt(s.bricks)}</b></div>
     <div class="row"><span>Forest cover</span><b>${Math.round(s.forest)}%</b></div>
@@ -103,6 +109,8 @@ const PANELS = {
     ${btn('repay', 'Repay up to MK 300k', { arg: 300000, off: !s.debt })}${btn('repay', 'Repay all', { arg: 1e12, off: !s.debt })}</div><hr>
     ${s.microfinance ? '<p class="up">Microfinance branch open.</p>' : btn('flag', 'Open a microfinance branch — MK 1,200,000', { arg: 'microfinance', off: s.tier < 2 || s.money < 1200000 })}`],
 };
+
+Object.assign(PANELS, COUNTRY_PANELS);
 
 for (const cat of Object.keys(CATEGORIES)) {
   PANELS[cat] = (s) => [CATEGORIES[cat], `<div class="cards">${Object.keys(BUILDINGS).filter((t) => BUILDINGS[t].cat === cat).map((t) => buildCard(s, t)).join('')}</div>`];
@@ -142,7 +150,7 @@ function inspector(state, selection) {
       + (locked ? '<p class="dim">Change crops at planting time (Nov–Dec).</p>' : '')
       + btn('fertToggle', b.fertilise ? 'Stop fertilising this field' : 'Fertilise this field', { arg: b.id });
   }
-  body += `<p class="dim">${d.desc}</p>${b.type === 'chigayo' ? btn('fuel', `Buy 240 L diesel — MK ${fmt(240 * sim.FUEL_PRICE)}`, { arg: 240 }) : ''}`
+  body += `<p class="dim">${d.desc}</p>${b.type === 'chigayo' ? btn('fuel', `Buy 240 L diesel — MK ${fmt(240 * sim.fuelPrice(state))}`, { arg: 240 }) : ''}`
     + btn('demolish', b.progress < 1 ? 'Cancel (50% refund)' : 'Demolish', { arg: b.id, cls: 'danger' });
   return [d.name, body];
 }
@@ -170,6 +178,8 @@ export class HUD {
       <aside id="mapbox"><canvas id="minimap" width="280" height="220"></canvas><span class="north">▲<br>N</span>
         <div class="modes">${[['map', 'Map'], ['soil', 'Soil'], ['forest', 'Forest']].map(([k, n]) => `<button data-action="mapMode" data-arg="${k}">${n}</button>`).join('')}</div></aside>
       <section id="panel" class="box" hidden></section>
+      <div id="visit" hidden></div>
+      <button id="confirm" data-action="confirmBuild" hidden>✔ Build here</button>
       <section id="inspect" class="box" hidden></section>
       <div id="tip" hidden></div>
       <nav id="menu">${MENU.map((g) => `<div class="group"><h4>${g.title || '&nbsp;'}</h4><div>${g.items.map(([id, icon, label]) =>
@@ -179,6 +189,11 @@ export class HUD {
       const el = e.target.closest('[data-action]');
       if (el && el.tagName !== 'SELECT' && !el.disabled) this.handlers.action(el.dataset.action, el.dataset.arg);
     });
+    const draft = (e) => {
+      if (e.target.dataset.draft) this.handlers.draft(e.target.dataset.draft, e.target.value);
+    };
+    root.addEventListener('input', draft);
+    root.addEventListener('change', draft);
     root.addEventListener('change', (e) => {
       if (e.target.dataset.action === 'crop') {
         this.handlers.action('crop', `${e.target.dataset.arg}:${e.target.value}`);
@@ -239,14 +254,25 @@ export class HUD {
     if (state.pop >= state.housing) add('house', 'Housing is full', 'warn', 'open', 'housing');
     if (l.ratio < 0.8) add('community', 'Labour shortage', 'warn', 'open', 'community');
     if (state.water < 60) add('water', 'Clean water is scarce', 'warn', 'open', 'water');
+    if (state.forexShort) add('fire', 'Forex shortage: fuel and inputs cost more', 'warn', 'open', 'government');
+    const unsolved = challengeStatus(state).filter((c) => !c.solved).length;
+    if (unsolved) add('star', `${unsolved} national problems to solve`, 'info', 'open', 'problems');
     if (state.drought) add('fire', 'Dry spell hurting crops', 'bad', 'open', 'irrigation');
     this.set('#alerts', alerts.slice(0, 6).join(''));
 
     const panel = this.$('#panel');
     panel.hidden = !this.open;
     if (this.open) {
-      const [title, body] = PANELS[this.open](state);
-      this.set('#panel', `<h3>${title}<button class="x" data-action="closePanel">✕</button></h3><div class="scroll">${body}</div>`);
+      const [title, body] = PANELS[this.open](state, ui.net);
+      // Never rebuild the panel under someone who is typing or choosing.
+      const busy = document.activeElement?.closest?.('#panel') && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+      if (!busy) this.set('#panel', `<h3>${title}<button class="x" data-action="closePanel">✕</button></h3><div class="scroll">${body}</div>`);
+      // Typed text is kept outside the markup, so redraws do not lose it.
+      for (const el of panel.querySelectorAll('[data-draft]')) {
+        const value = ui.drafts[el.dataset.draft];
+        if (value !== undefined && el !== document.activeElement && el.value !== value) el.value = value;
+        else if (value === undefined) ui.drafts[el.dataset.draft] = el.value;
+      }
     }
     for (const el of this.root.querySelectorAll('#menu button')) el.classList.toggle('on', el.dataset.arg === this.open);
     for (const el of this.root.querySelectorAll('#speed button')) el.classList.toggle('on', Number(el.dataset.arg) === ui.speed);
@@ -263,6 +289,10 @@ export class HUD {
     tip.hidden = !ui.tip;
     if (ui.tip) this.set('#tip', ui.tip);
     this.$('#monthbar i').style.width = `${Math.round(ui.monthProgress * 100)}%`;
+  }
+
+  showLesson(state, id) {
+    this.modal(lessonDialog(state, id));
   }
 
   modal(html) {
@@ -285,13 +315,16 @@ export class HUD {
     }).join('')}</div><div class="buttons">${btn('closeModal', 'Close')}</div>`);
   }
 
-  showMenu(hasSave, inGame) {
+  showMenu(hasSave, inGame, gfx) {
     this.modal(`<h1>M’mudzi</h1><p class="sub">“In the Village” — Malawi Village to Town Simulator</p>
       <div class="starts">
         <button class="card" data-action="start" data-arg="centre"><b>Trading Centre</b><span>Year 4, planting season. 1,420 people, a market and a mill. Grow it into a boma — but the grain stores must last until April.</span></button>
         <button class="card" data-action="start" data-arg="village"><b>New Village</b><span>Year 1. A few thatched compounds, a rope well and 240 people. Start from subsistence.</span></button>
       </div>
       <div class="buttons">${hasSave ? btn('load', 'Continue saved game') : ''}${inGame ? btn('save', 'Save game') : ''}${inGame ? btn('closeModal', 'Resume') : ''}</div>
+      <div class="buttons gfx"><span>Graphics:</span>${['auto', 'low', 'medium', 'high'].map((q) => btn('quality', q[0].toUpperCase() + q.slice(1), { arg: q, cls: q === gfx.preference ? 'chosen' : '' })).join('')}</div>
+      <p class="dim">Running at ${gfx.level} detail${gfx.fps ? ` · ${gfx.fps} frames a second` : ''} · ${esc(gfx.gpu)}</p>
+      ${gfx.softwareGpu ? '<p class="warn">Your graphics chip is not being used, so the game will be slow. On a computer, update the graphics driver and restart; on a phone, close other apps.</p>' : ''}
       <p class="dim">Drag to pan · right-drag to orbit · scroll to zoom · Q/E rotate · click buildings and villagers to inspect<br>Space pause · 1/2/3 speed · Esc cancel · Home reset view</p>`);
   }
 }

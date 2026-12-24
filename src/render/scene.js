@@ -8,6 +8,14 @@ import {
 import { Kit, MATERIAL, reseed, rnd } from './kit.js';
 import { createModel, cropMesh, disposeModel } from './models.js';
 
+// Graphics presets: render resolution, shadows, grass, rain and smoke.
+export const QUALITY = {
+  low: { ratio: 0.75, shadows: false, grass: 0, rain: 700, smoke: false },
+  medium: { ratio: 1, shadows: true, grass: 0.6, rain: 1400, smoke: true },
+  high: { ratio: 1.6, shadows: true, grass: 1, rain: 2600, smoke: true },
+};
+const CHUNK = 24;
+
 const smooth = (a, b, v) => {
   const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -75,14 +83,14 @@ function treeGeometry(kind, seed) {
     k.rod([0, 0, 0], [0.15, 1.2, 0], 0.13, '#6b4a30');
     for (const [x, y, z] of [[0.8, 1.9, 0.2], [-0.6, 1.8, -0.4], [0.05, 2.15, 0.35]]) {
       k.rod([0.15, 1.1, 0], [x, y, z], 0.06, '#6b4a30');
-      k.ball(x, y + 0.1, z, 0.8, '#5d7b2e', 0.32, 1);
-      k.ball(x + 0.25, y + 0.2, z + 0.1, 0.55, '#728f36', 0.34, 1);
+      k.ball(x, y + 0.1, z, 0.85, '#5d7b2e', 0.32);
+      k.ball(x + 0.25, y + 0.2, z + 0.1, 0.6, '#728f36', 0.34);
     }
   } else if (kind === 'miombo') {
     k.cyl(0, 0, 0, 0.07, 0.12, 0.8, '#5e432d', 6);
-    k.ball(0, 1.15, 0, 0.62, '#4f7330', 0.85, 1);
-    k.ball(0.35, 0.95, 0.15, 0.4, '#5d8236', 0.9, 1);
-    k.ball(-0.3, 1.35, -0.1, 0.4, '#648a3a', 0.85, 1);
+    k.ball(0, 1.15, 0, 0.62, '#4f7330', 0.85);
+    k.ball(0.35, 0.95, 0.15, 0.4, '#5d8236', 0.9);
+    k.ball(-0.3, 1.35, -0.1, 0.4, '#648a3a', 0.85);
   } else if (kind === 'palm') {
     k.rod([0, 0, 0], [0.2, 2.3, 0], 0.11, '#8a7254');
     for (let i = 0; i < 8; i++) {
@@ -90,8 +98,8 @@ function treeGeometry(kind, seed) {
       k.add(new THREE.BoxGeometry(1.15, 0.02, 0.24), '#4d7d2f', 0.2 + Math.cos(a) * 0.5, 2.25, Math.sin(a) * 0.5, 0, -a, -0.35);
     }
   } else if (kind === 'tuft') {
-    for (let i = 0; i < 6; i++) {
-      k.add(new THREE.ConeGeometry(0.035, 0.26 + rnd() * 0.15, 3), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
+    for (let i = 0; i < 4; i++) {
+      k.add(new THREE.ConeGeometry(0.045, 0.26 + rnd() * 0.15, 3, 1, true), '#ffffff', (rnd() - 0.5) * 0.3, 0.13, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.7, 0, (rnd() - 0.5) * 0.7);
     }
   } else {
     k.ball(0, 0.1, 0, 0.3, '#8c7565', 0.7);
@@ -101,12 +109,15 @@ function treeGeometry(kind, seed) {
 }
 
 export class World {
-  constructor(container) {
+  constructor(container, antialias = true) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.quality = 'medium';
+    this.renderer = new THREE.WebGLRenderer({ antialias, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(1);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     container.appendChild(this.renderer.domElement);
 
@@ -126,7 +137,7 @@ export class World {
     this.sun.position.set(-4, 30, 40);
     this.sun.target.position.set(28, 0, 22);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.set(1536, 1536);
     Object.assign(this.sun.shadow.camera, { left: -42, right: 42, top: 38, bottom: -38, near: 1, far: 110 });
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.03;
@@ -180,17 +191,39 @@ export class World {
   }
 
   makeTerrain() {
-    const x0 = -60;
-    const z0 = -100;
-    const w = 176;
-    const d = 190;
-    const geo = new THREE.PlaneGeometry(w, d, w * 2.5, d * 2.5);
-    geo.rotateX(-Math.PI / 2);
-    geo.translate(x0 + w / 2, 0, z0 + d / 2);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) pos.setY(i, heightAt(pos.getX(i), pos.getZ(i)));
+    // Fine cells over the district, coarse cells out to the horizon.
+    const axis = (from, to, near, far) => {
+      const out = [];
+      for (let v = from; v < to;) {
+        out.push(v);
+        v += v >= near - 0.01 && v < far ? 0.65 : 4;
+        if (out[out.length - 1] < near && v > near) v = near;
+      }
+      out.push(to);
+      return out;
+    };
+    const xs = axis(-60, 116, -4, MAP_W + 4);
+    const zs = axis(-100, 90, -6, MAP_H + 6);
+    const position = [];
+    const uv = [];
+    const index = [];
+    zs.forEach((z) => xs.forEach((x) => {
+      position.push(x, heightAt(x, z), z);
+      uv.push((x + 60) / 176, (z + 100) / 190);
+    }));
+    for (let j = 0; j < zs.length - 1; j++) {
+      for (let i = 0; i < xs.length - 1; i++) {
+        const a = j * xs.length + i;
+        const b = a + xs.length;
+        index.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(index);
     geo.computeVertexNormals();
-    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(position.length), 3));
     this.ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() }));
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
@@ -273,7 +306,7 @@ export class World {
     const add = (kind, x, z, s) => spots[kind].push({ x, z, s, r: rnd() * Math.PI * 2, keep: rnd() });
     for (const [x, z, s] of [[18.5, 8, 1.25], [1, 20, 1.0], [-6, 36, 0.9], [57, 40, 1.1], [62, 6, 1]]) add('baobab', x, z, s);
     for (const [x, z] of [[24, 13], [23.4, 14.4], [51, 42], [44, 3], [49, 6]]) add('palm', x, z, 1);
-    for (let i = 0; i < 1800; i++) {
+    for (let i = 0; i < 1300; i++) {
       const x = -45 + rnd() * 145;
       const z = -50 + rnd() * 122;
       if (!clear(x, z, 1.2)) continue;
@@ -283,7 +316,7 @@ export class World {
       if (!inside && noise(x * 0.12, z * 0.12) < 0.45) continue;
       add(rnd() < 0.22 ? 'acacia' : 'miombo', x, z, 0.55 + rnd() * 0.65);
     }
-    for (let i = 0; i < 5200; i++) {
+    for (let i = 0; i < 3000; i++) {
       const x = -12 + rnd() * 80;
       const z = -12 + rnd() * 66;
       if (clear(x, z, 0.4)) add('tuft', x, z, 0.7 + rnd() * 0.7);
@@ -293,14 +326,24 @@ export class World {
       const d = rnd() * HILL.r;
       add('rock', HILL.x + Math.cos(a) * d, HILL.z + Math.sin(a) * d, 0.6 + rnd() * 1.8);
     }
-    this.vegetation = Object.entries(spots).map(([kind, list], i) => {
-      const material = kind === 'tuft' ? MATERIAL.clone() : MATERIAL;
-      const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i), material, list.length);
-      mesh.castShadow = kind !== 'tuft';
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      this.scene.add(mesh);
-      return { kind, list, mesh };
+    // Split into map squares so plants outside the view are not drawn.
+    const tuftMaterial = MATERIAL.clone();
+    this.tuftMaterial = tuftMaterial;
+    this.vegetation = Object.entries(spots).flatMap(([kind, list], i) => {
+      const geometry = treeGeometry(kind, 50 + i);
+      const chunks = new Map();
+      for (const t of list) {
+        const key = `${Math.floor(t.x / CHUNK)},${Math.floor(t.z / CHUNK)}`;
+        if (!chunks.has(key)) chunks.set(key, []);
+        chunks.get(key).push(t);
+      }
+      return [...chunks.values()].map((part) => {
+        const mesh = new THREE.InstancedMesh(geometry, kind === 'tuft' ? tuftMaterial : MATERIAL, part.length);
+        mesh.castShadow = kind !== 'tuft';
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+        return { kind, list: part, mesh };
+      });
     });
   }
 
@@ -323,7 +366,29 @@ export class World {
         mesh.setMatrixAt(i, m);
       });
       mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
     }
+    this.applyGrass();
+  }
+
+  applyGrass() {
+    const share = QUALITY[this.quality].grass;
+    for (const v of this.vegetation) {
+      if (v.kind !== 'tuft') continue;
+      v.mesh.count = Math.floor(v.list.length * share);
+      v.mesh.visible = v.mesh.count > 0;
+    }
+  }
+
+  setQuality(level) {
+    this.quality = level;
+    const q = QUALITY[level];
+    this.renderer.setPixelRatio(level === 'high' ? Math.min(window.devicePixelRatio, q.ratio) : q.ratio);
+    this.sun.castShadow = q.shadows;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.rain.geometry.setDrawRange(0, q.rain * 2);
+    this.applyGrass();
+    this.resize();
   }
 
   makeBridge() {
@@ -429,8 +494,7 @@ export class World {
     if (rainy !== this.wet) {
       this.wet = rainy;
       this.paintTerrain(rainy);
-      const tuft = this.vegetation.find((v) => v.kind === 'tuft').mesh;
-      tuft.material.color.set(rainy ? '#8fae45' : '#c9ab5c');
+      this.tuftMaterial.color.set(rainy ? '#8fae45' : '#c9ab5c');
     }
     const seen = new Set();
     this.chimneys = [];
@@ -445,6 +509,7 @@ export class World {
         group.position.set(b.x + def.w / 2, 0, b.z + def.h / 2);
         this.scene.add(group);
         entry = { group, key };
+        this.renderer.shadowMap.needsUpdate = true;
         this.buildings.set(b.id, entry);
       }
       if (b.type === 'field') this.syncCrop(entry, b);
@@ -459,12 +524,14 @@ export class World {
       if (!seen.has(id)) {
         this.remove(entry);
         this.buildings.delete(id);
+        this.renderer.shadowMap.needsUpdate = true;
       }
     }
     const layout = `${state.buildings.map((b) => b.id).join()}|${Math.round(state.forest / 4)}`;
     if (layout !== this.layoutKey) {
       this.layoutKey = layout;
       this.placeVegetation(state);
+      this.renderer.shadowMap.needsUpdate = true;
     }
   }
 
@@ -548,8 +615,8 @@ export class World {
 
     this.smoke.forEach((p, i) => {
       const src = this.chimneys[i % Math.max(1, this.chimneys.length)];
-      p.sprite.visible = Boolean(src);
-      if (!src) return;
+      p.sprite.visible = Boolean(src) && QUALITY[this.quality].smoke;
+      if (!p.sprite.visible) return;
       p.t = (p.t + dt * 0.22) % 1;
       const low = src[1] < 1;
       const rise = low ? 1.1 : 2.4;

@@ -4,11 +4,59 @@
 village into a self-sustaining boma. Built with Three.js; all models, textures and icons
 are generated in code.
 
+## Install on Android
+
+Download `Mmudzi-x.y.z.apk` from the [Releases page](https://github.com/kondanani-banda/M-mudzi-Game/releases)
+on the phone and open it. Android asks you to allow installs from your browser; the app is not
+from the Play Store. It needs Android 7 or newer and is played sideways.
+
+**Signing.** An update only installs over an older copy if both were signed with the same key.
+Without a key of your own, each build is signed with a throwaway one, so you must uninstall
+first and the saved village is lost. To fix this once, create a key on your computer:
+
+```bash
+keytool -genkeypair -v -keystore mmudzi.jks -alias mmudzi -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 mmudzi.jks   # Windows PowerShell: [Convert]::ToBase64String([IO.File]::ReadAllBytes("mmudzi.jks"))
+```
+
+Then add three repository secrets (*Settings → Secrets and variables → Actions*):
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`mmudzi`).
+Keep the key file safe and never commit it.
+
+## Offline and multiplayer
+
+The game, lessons and saves work with no internet. Under **Other Villages**:
+
+- **Online:** one player taps *Invite a friend* and shares the 6-letter code. Both can then
+  visit, greet and trade goods for kwacha. A free public meeting server (PeerJS) introduces the
+  devices, which then talk directly; some mobile networks block this, so try Wi-Fi if it fails.
+- **Offline:** copy your village code, send it by any app, and your friend can walk around it.
+
+Trades are between friends and are not protected against a modified copy of the game.
+
+## Learning about Malawi
+
+**Problems & Solutions**, **Government** and **Lessons** cover real economic challenges, how a
+project moves from village committee to district council, and the national budget. Facts were
+checked in December 2026 and are listed with sources in `src/sim/civics.js`; game effects are
+simplified and are not forecasts.
+
+## Install on Windows
+
+Download `Mmudzi-Setup-x.y.z.exe` from the [Releases page](https://github.com/kondanani-banda/M-mudzi-Game/releases)
+and run it. The installer is not code-signed, so Windows SmartScreen may warn you:
+choose **More info → Run anyway**. `F11` toggles full screen. If the game is slow, open the
+gear menu and choose **Graphics: Low**; the menu also shows frames per second and your graphics chip. Uninstall from *Installed apps*.
+
+To publish a new version, raise `version` in `package.json` and publish a GitHub release
+tagged `v<version>`; the *Windows installer* workflow builds, test-installs and attaches it.
+
 ## Run
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173
+npm run desktop  # run as a desktop app
 npm test         # simulation tests, including automated playthroughs
 npm run build    # static site in dist/
 npm run standalone   # one self-contained mmudzi-standalone.html, no server needed
@@ -28,7 +76,9 @@ npm run standalone   # one self-contained mmudzi-standalone.html, no server need
 
 | Path | Contents |
 | --- | --- |
-| `src/sim/` | Pure JavaScript simulation: calendar, crops, economy, events, progression |
+| `src/sim/` | Pure JavaScript simulation: calendar, crops, economy, national problems, lessons |
+| `src/net/` | Multiplayer connection, trading and village codes |
+| `android/` | Android app (Capacitor) |
 | `src/render/` | Terrain, procedural models, weather, villagers and traffic |
 | `src/ui/` | HUD, panels, minimap |
 | `test/` | `node --test` suites |
