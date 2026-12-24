@@ -2,7 +2,7 @@
 // State is a plain JSON object so it can be saved and loaded directly.
 
 import {
-  BUILDINGS, CROPS, ENERGY, GOODS, MONTHS, PAVE_COST, PLOUGH, TIERS, TRANSPORT,
+  BUILDINGS, CROPS, ENERGY, GOODS, MONTHS, PAVE_COST, PLOUGH, TIERS, TRANSPORT, UPGRADES,
   isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
@@ -113,10 +113,41 @@ export function demolish(state, id) {
   const i = state.buildings.findIndex((b) => b.id === id);
   if (i < 0) return { ok: false, reason: 'Nothing there' };
   const [b] = state.buildings.splice(i, 1);
-  if (b.progress < 1) state.money += Math.round(BUILDINGS[b.type].cost / 2);
-  log(state, `Demolished: ${BUILDINGS[b.type].name}`, 'warn', 'build');
+  const def = BUILDINGS[b.type];
+  const refund = b.progress < 1 ? Math.round(def.cost / 2) : Math.round(def.cost * 0.4);
+  const bricksBack = b.progress < 1 ? 0 : Math.round((def.bricks || 0) * 0.5);
+  state.money += refund;
+  state.bricks += bricksBack;
+  log(state, `Demolished: ${def.name} (recovered MK ${fmt(refund)}${bricksBack ? `, ${fmt(bricksBack)} bricks` : ''})`, 'warn', 'build');
   refresh(state);
-  return { ok: true };
+  return { ok: true, refund, bricks: bricksBack };
+}
+
+export const upgradeCost = (state, b) => {
+  const to = UPGRADES[b.type];
+  if (!to) return null;
+  const def = BUILDINGS[to];
+  const cost = Math.max(0, def.cost - Math.round(BUILDINGS[b.type].cost * 0.35));
+  return { to, cost, bricks: def.bricks || 0, tier: def.tier };
+};
+
+export function upgradeBuilding(state, id) {
+  const b = state.buildings.find((v) => v.id === id);
+  if (!b) return { ok: false, reason: 'Nothing there' };
+  const info = upgradeCost(state, b);
+  if (!info) return { ok: false, reason: 'No upgrade available for this building' };
+  if (b.progress < 1) return { ok: false, reason: 'Finish construction first' };
+  if (info.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${info.tier}` };
+  if (state.money < info.cost) return { ok: false, reason: 'Not enough kwacha' };
+  if (state.bricks < info.bricks) return { ok: false, reason: 'Not enough bricks (build a kiln)' };
+  state.money -= info.cost;
+  state.bricks -= info.bricks;
+  b.type = info.to;
+  b.progress = 0;
+  b.broken = false;
+  log(state, `Upgrading to ${BUILDINGS[info.to].name}`, 'info', 'build');
+  refresh(state);
+  return { ok: true, building: b };
 }
 
 export const countDone = (state, type) => state.buildings.filter((b) => b.type === type && b.progress >= 1).length;
@@ -153,6 +184,51 @@ export function repair(state, id) {
   log(state, `${BUILDINGS[b.type].name} repaired`, 'good', 'water');
   refresh(state);
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- Bulk orders
+
+export function repairAll(state) {
+  const broken = state.buildings.filter((b) => b.broken);
+  let count = 0;
+  for (const b of broken) if (repair(state, b.id).ok) count += 1;
+  return count ? { ok: true, count } : { ok: false, reason: 'Nothing to repair' };
+}
+
+export function sellAllCash(state) {
+  const goods = Object.keys(state.stock).filter((g) => g !== 'maize'
+    && !(g === 'tobacco' && !isAuctionOpen(state.month)));
+  let total = 0;
+  for (const g of goods) {
+    const res = sell(state, g, 1e9);
+    if (res.ok) total += res.income;
+  }
+  return total ? { ok: true, income: total } : { ok: false, reason: 'Nothing to sell right now' };
+}
+
+export function fertiliseAll(state, on = true) {
+  let count = 0;
+  for (const b of done(state)) {
+    if (b.type === 'field' && !b.fallow && b.fertilise !== on) { b.fertilise = on; count += 1; }
+  }
+  return { ok: true, count };
+}
+
+export function restWornFields(state, threshold = 45) {
+  let count = 0;
+  for (const b of done(state)) {
+    if (b.type === 'field' && !b.planted && !b.fallow && (b.soil ?? state.soil) < threshold) {
+      toggleFallow(state, b.id);
+      count += 1;
+    }
+  }
+  return count ? { ok: true, count } : { ok: false, reason: 'No unplanted fields with poor soil' };
+}
+
+export function cancelConstruction(state) {
+  const sites = state.buildings.filter((b) => b.progress < 1);
+  for (const b of sites) demolish(state, b.id);
+  return sites.length ? { ok: true, count: sites.length } : { ok: false, reason: 'No construction sites' };
 }
 
 // ---------------------------------------------------------------- Derived stats

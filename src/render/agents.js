@@ -167,7 +167,7 @@ export class Agents {
   }
 
   sync(state) {
-    const key = `${state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}`;
+    const key = `${state.buildings.map((b) => `${b.id}:${b.type}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}`;
     if (key === this.key) return;
     this.key = key;
     reseed((state.seed || 265) + 77);

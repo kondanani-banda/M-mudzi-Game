@@ -23,7 +23,7 @@ const MENU = [
   { title: '', items: [['community', 'community', 'Community /<br>Ganyu labor']] },
   { title: 'Tech & Upgrades', items: [
     ['irrigation', 'irrigation', 'Irrigation'], ['energy', 'solar', 'Solar Grid'], ['kiln', 'kiln', 'Brick Kiln'],
-    ['finance', 'micro', 'Microfinance'],
+    ['finance', 'micro', 'Microfinance'], ['works', 'build', 'Works /<br>Bulk'],
   ] },
 ];
 
@@ -140,6 +140,24 @@ const PANELS = {
     ${s.microfinance ? '<p class="up">Microfinance branch open.</p>' : btn('flag', 'Open a microfinance branch — MK 1,200,000', { arg: 'microfinance', off: s.tier < 2 || s.money < 1200000 })}`],
 };
 
+PANELS.works = (s) => {
+  const broken = s.buildings.filter((b) => b.broken).length;
+  const sites = s.buildings.filter((b) => b.progress < 1).length;
+  const cash = Object.keys(s.stock).filter((g) => g !== 'maize'
+    && !(g === 'tobacco' && !isAuctionOpen(s.month))).reduce((n, g) => n + s.stock[g], 0);
+  return ['Works & Bulk Orders', `<p class="dim">Upgrade buildings in place by selecting them, or issue village-wide orders here.</p>
+    <div class="row"><span>Broken pumps</span><b>${broken}</b></div>
+    <div class="row"><span>Construction sites</span><b>${sites}</b></div>
+    <div class="row"><span>Cash crops in store</span><b>${fmt(cash)} kg</b></div>
+    <hr>${btn('repairAll', `Repair all broken — MK ${fmt(broken * 80000)}`, { off: !broken })}
+    ${btn('sellAllCash', 'Sell all cash crops', { off: !cash })}<hr>
+    ${btn('fertiliseAll', 'Fertilise all fields', { arg: '1' })}
+    ${btn('fertiliseAll', 'Stop fertilising all fields', { arg: '0' })}
+    ${btn('restWorn', 'Rest worn fields (fallow)')}<hr>
+    ${btn('cancelConstruction', `Cancel all construction (${sites})`, { cls: 'danger', off: !sites })}
+    <p class="dim">Demolishing a finished building recovers 40% of its cost and half its bricks; cancelling one under construction refunds 50%.</p>`];
+};
+
 for (const cat of Object.keys(CATEGORIES)) {
   PANELS[cat] = (s) => [CATEGORIES[cat], `<div class="cards">${Object.keys(BUILDINGS).filter((t) => BUILDINGS[t].cat === cat).map((t) => buildCard(s, t)).join('')}</div>`];
 }
@@ -181,8 +199,16 @@ function inspector(state, selection) {
       + btn('fertToggle', b.fertilise ? 'Stop fertilising this field' : 'Fertilise this field', { arg: b.id, off: b.fallow })
       + btn('fallow', b.fallow ? 'End fallow' : 'Rest field (fallow)', { arg: b.id });
   }
+  const up = b.progress >= 1 ? sim.upgradeCost(state, b) : null;
+  if (up) {
+    const locked = up.tier > state.tier;
+    body += `<hr>${btn('upgrade', `Upgrade to ${BUILDINGS[up.to].name} — MK ${fmt(up.cost)}${up.bricks ? ` + ${fmt(up.bricks)} bricks` : ''}`, {
+      arg: b.id, off: locked || state.money < up.cost || state.bricks < up.bricks,
+    })}${locked ? `<p class="dim">Unlocks at tier ${up.tier}.</p>` : '<p class="dim">Upgrades this building in place, keeping its location.</p>'}`;
+  }
+  const refund = b.progress < 1 ? Math.round(d.cost / 2) : Math.round(d.cost * 0.4);
   body += `<p class="dim">${d.desc}</p>${b.type === 'chigayo' ? btn('fuel', `Buy 240 L diesel — MK ${fmt(240 * sim.FUEL_PRICE)}`, { arg: 240 }) : ''}`
-    + btn('demolish', b.progress < 1 ? 'Cancel (50% refund)' : 'Demolish', { arg: b.id, cls: 'danger' });
+    + btn('demolish', b.progress < 1 ? `Cancel (MK ${fmt(refund)} back)` : `Demolish (MK ${fmt(refund)}${d.bricks ? ` + ${fmt(d.bricks / 2)} bricks` : ''} back)`, { arg: b.id, cls: 'danger' });
   return [d.name, body];
 }
 
@@ -281,7 +307,9 @@ export class HUD {
     if (state.buildings.some((b) => b.type === 'chigayo' && b.progress >= 1) && !state.power && state.fuel < sim.MILL_FUEL) add('fire', 'Maize Mill fuel low', 'warn', 'open', 'energy');
     if (state.stock.tobacco > 0) add('tobacco', isAuctionOpen(state.month) ? 'Tobacco harvest ready for Auction' : 'Tobacco bales awaiting Auction', 'good', 'open', 'tobacco');
     if (state.armyworm) add('bug', 'Fall armyworm! Spray (MK 120k)', 'bad', 'spray');
-    for (const b of state.buildings.filter((x) => x.broken)) add('water', 'Borehole broken — inspect', 'warn', 'goto', b.id);
+    const broken = state.buildings.filter((x) => x.broken);
+    if (broken.length === 1) add('water', 'Borehole broken — inspect', 'warn', 'goto', broken[0].id);
+    else if (broken.length > 1) add('water', `${broken.length} pumps broken — repair all`, 'bad', 'repairAll');
     if (state.pop >= state.housing) add('house', 'Housing is full', 'warn', 'open', 'housing');
     if (l.ratio < 0.8) add('community', 'Labour shortage', 'warn', 'open', 'community');
     if (state.water < 60) add('water', 'Clean water is scarce', 'warn', 'open', 'water');

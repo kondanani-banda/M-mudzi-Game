@@ -159,3 +159,15 @@ export const TIERS = [
 ];
 
 export const PAVE_COST = 9000000;
+
+// In-place building upgrades; 35% of the old structure's value is salvaged.
+export const UPGRADES = {
+  hut: 'brickhouse',
+  brickhouse: 'townblock',
+  well: 'borehole',
+  borehole: 'solarpump',
+  crib: 'silo',
+  stalls: 'market',
+  school: 'brickschool',
+  clinic: 'hospital',
+};

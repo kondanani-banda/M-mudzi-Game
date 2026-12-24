@@ -117,6 +117,12 @@ function action(name, arg) {
     case 'energy': attempt(sim.upgradeEnergy(state)); break;
     case 'flag': attempt(sim.buyFlag(state, arg)); break;
     case 'repair': attempt(sim.repair(state, Number(arg))); break;
+    case 'upgrade': attempt(sim.upgradeBuilding(state, Number(arg))); break;
+    case 'repairAll': attempt(sim.repairAll(state)); break;
+    case 'sellAllCash': attempt(sim.sellAllCash(state)); break;
+    case 'fertiliseAll': attempt(sim.fertiliseAll(state, arg !== '0')); break;
+    case 'restWorn': attempt(sim.restWornFields(state)); break;
+    case 'cancelConstruction': attempt(sim.cancelConstruction(state)); break;
     case 'demolish': attempt(sim.demolish(state, Number(arg))); ui.selection = null; break;
     case 'crop': attempt(sim.setCrop(state, Number(a), b)); break;
     case 'fallow': attempt(sim.toggleFallow(state, Number(arg))); break;
