@@ -4,8 +4,9 @@ import * as sim from '../src/sim/game.js';
 
 test('selling in bulk depresses local prices and they recover over time', () => {
   const s = sim.createGame('centre');
+  s.stock.tobacco = 60000;
   const before = s.prices.tobacco;
-  assert.ok(sim.sell(s, 'tobacco', 1000).ok);
+  assert.ok(sim.sell(s, 'tobacco', 60000).ok);
   const after = s.prices.tobacco;
   assert.ok(after < before, `price factor ${after} should drop from ${before}`);
   for (let i = 0; i < 12; i++) sim.advanceMonth(s);

@@ -667,7 +667,7 @@ function events(state) {
   }
   if (m === 8 && state.forest < 40) log(state, 'Water table low: deforestation is taking its toll. Plant woodlots', 'warn', 'water');
   for (const good of Object.keys(state.prices)) {
-    state.prices[good] = clamp(state.prices[good] + (rand(state) - 0.5) * 0.12 + (1 - state.prices[good]) * 0.15, 0.6, 1.45);
+    state.prices[good] = clamp(state.prices[good] + (rand(state) - 0.5) * 0.10 + (1 - state.prices[good]) * 0.3, 0.6, 1.45);
   }
 }
 
