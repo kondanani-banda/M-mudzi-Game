@@ -1,0 +1,6 @@
+{
+  "name": "M’mudzi — Malawi Village to Town Simulator",
+  "description": "Malawi village to town simulator game built with Three.js",
+  "requestor": "user",
+  "capabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
