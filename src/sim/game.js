@@ -2,8 +2,8 @@
 // State is a plain JSON object so it can be saved and loaded directly.
 
 import {
-  BUILDINGS, CROPS, ENERGY, GOODS, MONTHS, PAVE_COST, PLOUGH, TIERS, TRANSPORT, UPGRADES,
-  isAuctionOpen, isLean, isRainy,
+  BUILDINGS, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, TIERS,
+  TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
@@ -271,14 +271,15 @@ export function refresh(state) {
   state.foodHappiness = Math.round(clamp((1 - state.hunger) * 80 + (milled ? 15 : 0) + (has('stalls') || has('market') ? 5 : 0)));
   state.education = Math.round(education * 100);
   state.happiness = Math.round(clamp(state.foodHappiness * 0.45 + state.water * 0.2 + state.health * 0.2
-    + education * 10 + (has('police') ? 4 : 0) + (has('hall') ? 3 : 0)));
+    + education * 10 + (has('police') ? 4 : 0) + (has('hall') ? 3 : 0)
+    + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
   state.storage = 8000 + list.reduce((s, b) => s + (BUILDINGS[b.type].storage || 0), 0);
   return state;
 }
 
 export function storageLossRate(state) {
   const base = countDone(state, 'silo') ? 0.008 : countDone(state, 'crib') ? 0.018 : 0.045;
-  return isRainy(state.month) ? base * 1.5 : base;
+  return (isRainy(state.month) ? base * 1.5 : base) * (state.policies?.grainBank ? 0.5 : 1);
 }
 
 // How many months the current stores can feed the village at current population,
@@ -318,13 +319,17 @@ export function sell(state, good, kg) {
   const income = Math.round(amount * salePrice(state, good));
   state.stock[good] -= amount;
   state.money += income;
+  // Flooding the local market depresses the price until traders restock.
+  const shock = Math.min(0.22, 0.16 * Math.log1p(amount / 12000));
+  state.prices[good] = clamp(state.prices[good] * (1 - shock), 0.55, 1.5);
   log(state, `Sold ${fmt(amount)} kg of ${GOODS[good].name} for MK ${fmt(income)}`, 'good', 'money');
   refresh(state);
   return { ok: true, income };
 }
 
 export function maizeBuyPrice(state) {
-  return Math.round(GOODS.maize.price * state.prices.maize * (isLean(state.month) ? 1.6 : 1.15));
+  const bank = state.policies?.grainBank ? 0.9 : 1;
+  return Math.round(GOODS.maize.price * state.prices.maize * (isLean(state.month) ? 1.6 : 1.15) * bank);
 }
 
 export function buyMaize(state, kg) {
@@ -333,6 +338,7 @@ export function buyMaize(state, kg) {
   if (kg > freeStorage(state)) return { ok: false, reason: 'No storage space left' };
   state.money -= cost;
   state.stock.maize += kg;
+  state.prices.maize = clamp(state.prices.maize + Math.min(0.1, 0.05 * Math.log1p(kg / 15000)), 0.55, 1.5);
   log(state, `Bought ${fmt(kg)} kg of maize from ADMARC`, 'info', 'food');
   refresh(state);
   return { ok: true };
@@ -422,6 +428,27 @@ export function buyFlag(state, flag) {
   return { ok: true };
 }
 
+export function setLevy(state, level) {
+  if (!Number.isInteger(level) || level < 0 || level >= LEVIES.length) return { ok: false, reason: 'Unknown levy rate' };
+  state.policies.levy = level;
+  log(state, `Council set the market levy to ${LEVIES[level].name}`, 'info', 'money');
+  refresh(state);
+  return { ok: true };
+}
+
+export function buyPolicy(state, key) {
+  const offer = POLICY_OFFERS[key];
+  if (!offer) return { ok: false, reason: 'Unknown policy' };
+  if (state.policies[key]) return { ok: false, reason: 'Already running' };
+  if (offer.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${offer.tier}` };
+  if (state.money < offer.cost) return { ok: false, reason: 'Not enough kwacha' };
+  state.money -= offer.cost;
+  state.policies[key] = true;
+  log(state, `Council launched: ${offer.name}`, 'good', 'tech');
+  refresh(state);
+  return { ok: true };
+}
+
 export function healthDrive(state) {
   if (state.drive > 0) return { ok: false, reason: 'A drive is already under way' };
   if (state.money < 150000) return { ok: false, reason: 'A drive costs MK 150,000' };
@@ -494,6 +521,7 @@ function farm(state, ratio) {
     let kg = crop.yield * soil * (f.care / f.months) * PLOUGH[state.plough].yield;
     kg *= f.fertilised ? 1.3 : 0.85;
     kg *= 1 + (f.rotationBonus || 0);
+    if (state.policies?.extension) kg *= 1.08;
     if (state.drought && !crop.hardy && !state.irrigation) kg *= 0.65;
     if (state.armyworm && f.crop === 'maize') kg *= 0.6;
     if (f.offSeason) kg *= 0.5;
@@ -536,8 +564,9 @@ function feed(state) {
 
 function economy(state, ratio) {
   const rainy = isRainy(state.month);
-  let income = Math.round(state.pop * 90); // market levies and household contributions
+  let income = Math.round(state.pop * 90 * (LEVIES[state.policies?.levy ?? 0]?.income ?? 1)); // market levies and household contributions
   let upkeep = 0;
+  for (const [key, offer] of Object.entries(POLICY_OFFERS)) if (state.policies?.[key]) upkeep += offer.upkeep;
   for (const b of done(state)) {
     const d = BUILDINGS[b.type];
     upkeep += d.upkeep || 0;
@@ -638,7 +667,7 @@ function events(state) {
   }
   if (m === 8 && state.forest < 40) log(state, 'Water table low: deforestation is taking its toll. Plant woodlots', 'warn', 'water');
   for (const good of Object.keys(state.prices)) {
-    state.prices[good] = clamp(state.prices[good] + (rand(state) - 0.5) * 0.12 + (1 - state.prices[good]) * 0.15, 0.7, 1.4);
+    state.prices[good] = clamp(state.prices[good] + (rand(state) - 0.5) * 0.12 + (1 - state.prices[good]) * 0.15, 0.6, 1.45);
   }
 }
 

@@ -1,7 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
-  BUILDINGS, CATEGORIES, CROPS, ENERGY, GOODS, MONTHS, PLOUGH, SEASON_LABEL, TIERS, TRANSPORT,
-  PAVE_COST, isAuctionOpen, isLean, isRainy,
+  BUILDINGS, CATEGORIES, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PLOUGH, POLICY_OFFERS,
+  SEASON_LABEL, TIERS, TRANSPORT, PAVE_COST, isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
@@ -23,7 +23,7 @@ const MENU = [
     ['chambo', 'fish', 'Chambo'], ['transport', 'bike', 'Kabaza<small>transport network</small>'],
   ] },
   { title: '', items: [['fisp', 'fisp', 'FISP<small>(Subsidy Program)</small>']] },
-  { title: '', items: [['community', 'community', 'Community /<br>Ganyu labor']] },
+  { title: '', items: [['community', 'community', 'Community /<br>Ganyu labor'], ['council', 'gear', 'Village<br>Council']] },
   { title: 'Tech & Upgrades', items: [
     ['irrigation', 'irrigation', 'Irrigation'], ['energy', 'solar', 'Solar Grid'], ['kiln', 'kiln', 'Brick Kiln'],
     ['finance', 'micro', 'Microfinance'], ['works', 'build', 'Works /<br>Bulk'],
@@ -141,6 +141,18 @@ const PANELS = {
     ${btn('loan', 'Borrow MK 900k', { arg: 900000, off: s.debt + 900000 > sim.loanLimit(s) })}
     ${btn('repay', 'Repay up to MK 300k', { arg: 300000, off: !s.debt })}${btn('repay', 'Repay all', { arg: 1e12, off: !s.debt })}</div><hr>
     ${s.microfinance ? '<p class="up">Microfinance branch open.</p>' : btn('flag', 'Open a microfinance branch — MK 1,200,000', { arg: 'microfinance', off: s.tier < 2 || s.money < 1200000 })}`],
+};
+
+PANELS.council = (s) => {
+  const levy = s.policies?.levy ?? 0;
+  const offers = Object.entries(POLICY_OFFERS).map(([key, o]) => `<p><b>${o.name}</b> — ${o.desc}<br>
+    <span class="dim">MK ${fmt(o.cost)} to start · MK ${fmt(o.upkeep)}/month</span></p>
+    ${s.policies[key] ? '<p class="up">✔ Running</p>'
+      : btn('policy', `Launch ${o.name} — MK ${fmt(o.cost)}`, { arg: key, off: s.money < o.cost || o.tier > s.tier })}<hr>`).join('');
+  return ['Village Council', `<p class="dim">Set taxes and fund shared services. Larger levies fill the treasury but make people unhappy.</p>
+    <div class="row"><span>Market levy</span><b>${LEVIES[levy].name}</b></div>
+    <div class="buttons">${LEVIES.map((l, i) => btn('levy', l.name, { arg: i, off: i === levy, cls: i === levy ? 'on' : '' })).join('')}</div><hr>
+    ${offers}`];
 };
 
 PANELS.works = (s) => {

@@ -160,6 +160,19 @@ export const TIERS = [
 
 export const PAVE_COST = 9000000;
 
+export const LEVIES = [
+  { name: 'None (0%)', income: 1, happiness: 0 },
+  { name: 'Modest (4%)', income: 1.18, happiness: -4 },
+  { name: 'High (8%)', income: 1.36, happiness: -8 },
+];
+
+export const POLICY_OFFERS = {
+  extension: { name: 'Extension Officers', cost: 450000, upkeep: 45000, tier: 1,
+    desc: 'Agricultural officers visit fields: +8% yields and better fertiliser use.' },
+  grainBank: { name: 'Community Granary', cost: 900000, upkeep: 30000, tier: 1,
+    desc: 'Shared storage management halves spoilage and cuts ADMARC maize prices by 10%.' },
+};
+
 // In-place building upgrades; 35% of the old structure's value is salvaged.
 export const UPGRADES = {
   hut: 'brickhouse',

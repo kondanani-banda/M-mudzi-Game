@@ -122,6 +122,8 @@ function action(name, arg) {
     case 'plough': attempt(sim.upgradePlough(state)); break;
     case 'energy': attempt(sim.upgradeEnergy(state)); break;
     case 'flag': attempt(sim.buyFlag(state, arg)); break;
+    case 'levy': attempt(sim.setLevy(state, Number(arg))); break;
+    case 'policy': attempt(sim.buyPolicy(state, arg)); break;
     case 'repair': attempt(sim.repair(state, Number(arg))); break;
     case 'upgrade': attempt(sim.upgradeBuilding(state, Number(arg))); break;
     case 'repairAll': attempt(sim.repairAll(state)); break;

@@ -92,6 +92,7 @@ hr { border: 0; border-top: 1px solid #6a573f; margin: 9px 0; }
 .act { background: #6b5132; border: 1px solid #a98a5c; border-radius: 5px; padding: 5px 10px; margin: 3px 0; }
 .buttons .act { margin: 0; flex: 1 1 auto; }
 .act:not(:disabled):hover { background: #84663f; }
+.act.on { background: #8a6a35; opacity: 1; }
 .act.danger { background: #6e2e26; border-color: #a8544a; display: block; width: 100%; }
 label { display: block; margin: 6px 0; }
 select { width: 100%; font: inherit; background: #221a12; color: inherit; border: 1px solid #8a7252; border-radius: 4px; padding: 3px; }
