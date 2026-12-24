@@ -1,6 +1,6 @@
 import './style.css';
 import * as sim from './sim/game.js';
-import { BUILDINGS, isRainy, TRANSPORT } from './sim/data.js';
+import { BUILDINGS, ROAD_DEFS, isRainy, TRANSPORT } from './sim/data.js';
 import { World } from './render/scene.js';
 import { Agents } from './render/agents.js';
 import { Sound } from './render/audio.js';
@@ -182,7 +182,7 @@ function ghostTile() {
   if (!ui.placing || !ui.hover) return null;
   const p = world.groundPoint(ui.hover.x, ui.hover.y);
   if (!p) return null;
-  const d = BUILDINGS[ui.placing];
+  const d = BUILDINGS[ui.placing] || ROAD_DEFS[ui.placing];
   return { x: Math.round(p.x - d.w / 2), z: Math.round(p.z - d.h / 2) };
 }
 
@@ -197,7 +197,7 @@ canvas.addEventListener('pointerup', (e) => {
   if (ui.placing) {
     const t = ghostTile();
     if (!t) return;
-    const result = attempt(sim.build(state, ui.placing, t.x, t.z));
+    const result = attempt(sim.place(state, ui.placing, t.x, t.z));
     if (result.ok && !e.shiftKey) ui.placing = null;
   } else {
     hud.open = null;
@@ -257,9 +257,9 @@ function draw() {
   let tip = '';
   const tile = ghostTile();
   if (ui.placing) {
-    const d = BUILDINGS[ui.placing];
-    const place = tile ? sim.canPlace(state, ui.placing, tile.x, tile.z) : { ok: false };
-    const funds = sim.affordability(state, ui.placing);
+    const d = BUILDINGS[ui.placing] || ROAD_DEFS[ui.placing];
+    const place = tile ? sim.placementCheck(state, ui.placing, tile.x, tile.z) : { ok: false };
+    const funds = sim.placementCost(state, ui.placing);
     world.showGhost(ui.placing, tile?.x ?? null, tile?.z ?? null, place.ok && funds.ok);
     tip = `Placing <b>${d.name}</b> — ${!funds.ok ? funds.reason : tile && !place.ok ? place.reason : 'click to build'} · Shift keeps placing · Esc cancels`;
   } else {

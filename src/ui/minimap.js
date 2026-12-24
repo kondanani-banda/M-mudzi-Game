@@ -64,6 +64,14 @@ export function drawMinimap(canvas, state, view, mode) {
   };
   line(RIVER, '#4f97bd', 3.6);
   ROADS.forEach((r) => line(r, state.paved ? '#4a4a4a' : '#d39a66', 1.5));
+  if (state.roads?.length) {
+    g.fillStyle = state.paved ? '#4a4a4a' : '#e0ab73';
+    for (const [x, z] of state.roads) g.fillRect(x + 0.1, z + 0.1, 0.8, 0.8);
+  }
+  if (state.bridges?.length) {
+    g.fillStyle = '#9a6b42';
+    for (const [x, z] of state.bridges) g.fillRect(x, z + 0.1, 1, 0.8);
+  }
   for (const b of state.buildings) {
     const d = BUILDINGS[b.type];
     let color = COLORS[d.cat];

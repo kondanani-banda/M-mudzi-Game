@@ -1,7 +1,7 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
   BUILDINGS, CATEGORIES, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PLOUGH, POLICY_OFFERS,
-  SEASON_LABEL, TIERS, TRANSPORT, PAVE_COST, isAuctionOpen, isLean, isRainy,
+  ROAD_DEFS, SEASON_LABEL, TIERS, TRANSPORT, PAVE_COST, isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
@@ -16,7 +16,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const MENU = [
   { title: 'Build', items: [
     ['housing', 'house', 'Housing'], ['farming', 'farm', 'Farming /<br>Agri'], ['water', 'water', 'Water &<br>Sanitation'],
-    ['commerce', 'shop', 'Commerce /<br>Mills'], ['services', 'clinic', 'Services /<br>Clinic'],
+    ['commerce', 'shop', 'Commerce /<br>Mills'], ['services', 'clinic', 'Services /<br>Clinic'], ['roads', 'farm', 'Roads /<br>Bridges'],
   ] },
   { title: 'Economy & Trade', items: [
     ['maize', 'maize', 'Maize'], ['tobacco', 'tobacco', 'Tobacco'], ['groundnuts', 'nuts', 'Groundnuts'],
@@ -112,6 +112,7 @@ const PANELS = {
   chambo: (s) => ['Chambo & Usipa', `${market(s, 'chambo')}<p class="dim">Build a Fishing Landing beside the river. Fish also tides families over when maize runs out.</p>${buildCard(s, 'fishery')}`],
   transport: (s) => ['Kabaza & Transport', `${upgradeRow(s, 'transport', TRANSPORT, 'transport')}
     <p class="dim">Better transport raises farm-gate prices and copes with rainy-season mud. Current price factor: ${Math.round(TRANSPORT[s.transport].bonus * 100)}%.</p>
+    <p class="dim">${s.roads?.length || 0} feeder road tiles built (farm-gate bonus +${Math.min(12, ((s.roads?.length || 0) + (s.bridges?.length || 0) * 2) * 0.2).toFixed(1)}%).</p>
     ${s.tier >= 3 ? (s.paved ? '<p class="up">The main road is paved.</p>' : btn('flag', `Pave the main road — MK ${fmt(PAVE_COST)}`, { arg: 'paved', off: s.money < PAVE_COST })) : ''}`],
   fisp: (s) => ['FISP / AIP Input Subsidy', `<div class="row"><span>Vouchers left</span><b>${s.vouchers} bags</b></div>
     <div class="row"><span>Fertilizer in store</span><b>${s.fertiliser} bags</b></div>
@@ -141,6 +142,19 @@ const PANELS = {
     ${btn('loan', 'Borrow MK 900k', { arg: 900000, off: s.debt + 900000 > sim.loanLimit(s) })}
     ${btn('repay', 'Repay up to MK 300k', { arg: 300000, off: !s.debt })}${btn('repay', 'Repay all', { arg: 1e12, off: !s.debt })}</div><hr>
     ${s.microfinance ? '<p class="up">Microfinance branch open.</p>' : btn('flag', 'Open a microfinance branch — MK 1,200,000', { arg: 'microfinance', off: s.tier < 2 || s.money < 1200000 })}`],
+};
+
+PANELS.roads = (s) => {
+  const count = (s.roads?.length || 0) + (s.bridges?.length || 0) * 2;
+  const bonus = Math.min(12, count * 0.2);
+  const cards = Object.entries(ROAD_DEFS).map(([key, d]) => `<button class="card" data-action="place" data-arg="${key}" ${s.money < d.cost ? 'disabled' : ''}>
+    <b>${d.name}</b><span>${d.desc}</span><strong>MK ${fmt(d.cost)} / tile</strong>
+    ${s.money < d.cost ? '<i>Not enough kwacha</i>' : ''}</button>`).join('');
+  return ['Roads & Bridges', `<div class="row"><span>Feeder roads</span><b>${s.roads?.length || 0} tiles</b></div>
+    <div class="row"><span>Bridges</span><b>${s.bridges?.length || 0} tiles (MK ${fmt((s.bridges?.length || 0) * 5000)}/mo upkeep)</b></div>
+    <div class="row"><span>Price bonus</span><b class="up">+${bonus.toFixed(1)}%</b></div>
+    <p class="dim">Roads must join the existing network, one tile at a time. Shift-click keeps placing. Bridges must connect two opposite riverbanks.</p>
+    <div class="cards">${cards}</div>`];
 };
 
 PANELS.council = (s) => {

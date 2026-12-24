@@ -160,6 +160,13 @@ export const TIERS = [
 
 export const PAVE_COST = 9000000;
 
+export const ROAD_DEFS = {
+  road: { name: 'Feeder Road', w: 1, h: 1, cost: 45000,
+    desc: 'Dirt track linking farms and compounds to the main road. Improves farm-gate prices and travel.' },
+  bridge: { name: 'Timber Bridge', w: 1, h: 1, cost: 350000,
+    desc: 'Spans a river tile between two banks. Connects fields across the water.' },
+};
+
 export const LEVIES = [
   { name: 'None (0%)', income: 1, happiness: 0 },
   { name: 'Modest (4%)', income: 1.18, happiness: -4 },

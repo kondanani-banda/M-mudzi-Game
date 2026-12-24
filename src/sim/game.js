@@ -2,8 +2,8 @@
 // State is a plain JSON object so it can be saved and loaded directly.
 
 import {
-  BUILDINGS, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, TIERS,
-  TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
+  BUILDINGS, CROPS, ENERGY, GOODS, LEVIES, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS,
+  TIERS, TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
 } from './data.js';
 import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
 
@@ -54,6 +54,69 @@ export function capStock(state) {
   return spare;
 }
 
+// ---------------------------------------------------------------- Roads & bridges
+
+export const roadAt = (state, x, z) => {
+  if (state.roads?.some(([rx, rz]) => rx === x && rz === z)) return T.ROAD;
+  if (state.bridges?.some(([bx, bz]) => bx === x && bz === z)) return T.BRIDGE;
+  return terrainAt(x, z);
+};
+
+export function canBuildRoad(state, type, x, z) {
+  const def = ROAD_DEFS[type];
+  if (!def) return { ok: false, reason: 'Unknown road' };
+  if (!inMap(x, z)) return { ok: false, reason: 'Outside the village boundary' };
+  const base = terrainAt(x, z);
+  const cur = roadAt(state, x, z);
+  if (cur !== base) return { ok: false, reason: 'A road is already here' };
+  if (type === 'road' && base === T.WATER) return { ok: false, reason: 'Use a bridge to cross the river' };
+  if (type === 'bridge' && base !== T.WATER) return { ok: false, reason: 'Bridges must span the river' };
+  if (base === T.HILL) return { ok: false, reason: 'Too steep and rocky' };
+  if (base === T.ROAD || base === T.BRIDGE) return { ok: false, reason: 'The main road is already here' };
+  if (state.buildings.some((b) => {
+    const d = BUILDINGS[b.type];
+    return x >= b.x && x < b.x + d.w && z >= b.z && z < b.z + d.h;
+  })) return { ok: false, reason: 'Space already occupied' };
+  const isLink = (i, j) => inMap(i, j) && (terrainAt(i, j) === T.ROAD || terrainAt(i, j) === T.BRIDGE
+    || state.roads?.some(([rx, rz]) => rx === i && rz === j)
+    || state.bridges?.some(([bx, bz]) => bx === i && bz === j));
+  const isBank = (i, j) => inMap(i, j) && terrainAt(i, j) !== T.WATER && terrainAt(i, j) !== T.HILL;
+  const ns = [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]];
+  if (type === 'road' && !ns.some(([i, j]) => isLink(i, j))) {
+    return { ok: false, reason: 'Connect the road to the existing network' };
+  }
+  if (type === 'bridge') {
+    const span = (isBank(x + 1, z) && isBank(x - 1, z)) || (isBank(x, z + 1) && isBank(x, z - 1));
+    const linked = [[-2, 0], [2, 0], [0, -2], [0, 2], [-1, -1], [1, 1], [-1, 1], [1, -1]]
+      .some(([dx, dz]) => isLink(x + dx, z + dz));
+    if (!span) return { ok: false, reason: 'A bridge must join two opposite banks' };
+    if (!linked) return { ok: false, reason: 'Connect the bridge near the road network' };
+  }
+  return { ok: true };
+}
+
+export function buildRoad(state, type, x, z) {
+  const def = ROAD_DEFS[type];
+  if (!def) return { ok: false, reason: 'Unknown road' };
+  if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
+  const place = canBuildRoad(state, type, x, z);
+  if (!place.ok) return place;
+  state.money -= def.cost;
+  (type === 'bridge' ? state.bridges : state.roads).push([x, z]);
+  log(state, `${def.name} built at ${x}, ${z}`, 'info', 'build');
+  refresh(state);
+  return { ok: true };
+}
+
+// Unified placement API used by the HUD and canvas.
+export const placementCheck = (state, type, x, z) => ROAD_DEFS[type]
+  ? canBuildRoad(state, type, x, z) : canPlace(state, type, x, z);
+export const placementCost = (state, type) => ROAD_DEFS[type]
+  ? (state.money >= ROAD_DEFS[type].cost ? { ok: true } : { ok: false, reason: 'Not enough kwacha' })
+  : affordability(state, type);
+export const place = (state, type, x, z) => ROAD_DEFS[type]
+  ? buildRoad(state, type, x, z) : build(state, type, x, z);
+
 // ---------------------------------------------------------------- Buildings
 
 export function canPlace(state, type, x, z) {
@@ -62,9 +125,9 @@ export function canPlace(state, type, x, z) {
   for (let j = z; j < z + def.h; j++) {
     for (let i = x; i < x + def.w; i++) {
       if (!inMap(i, j)) return { ok: false, reason: 'Outside the village boundary' };
-      const t = terrainAt(i, j);
+      const t = roadAt(state, i, j);
       if (t !== T.GRASS) {
-        return { ok: false, reason: t === T.HILL ? 'Too steep and rocky' : t === T.ROAD ? 'Blocks the road' : 'In the river' };
+        return { ok: false, reason: t === T.HILL ? 'Too steep and rocky' : t === T.WATER ? 'In the river' : 'Blocks the road' };
       }
     }
   }
@@ -302,11 +365,12 @@ export function grainRunway(state) {
 }
 
 export function salePrice(state, good) {
-  let p = GOODS[good].price * state.prices[good] * TRANSPORT[state.transport].bonus;
+  const roadBonus = Math.min(0.12, ((state.roads?.length || 0) + (state.bridges?.length || 0) * 2) * 0.002);
+  let p = GOODS[good].price * state.prices[good] * TRANSPORT[state.transport].bonus * (1 + roadBonus);
   if (countDone(state, 'market')) p *= 1.08;
   if ((good === 'tobacco' || good === 'cotton') && countDone(state, 'auction')) p *= 1.15;
   if (good === 'tobacco' && !isAuctionOpen(state.month)) p *= 0.6; // private vendors lowball
-  if (isRainy(state.month)) p *= 0.85 + 0.15 * TRANSPORT[state.transport].mud;
+  if (isRainy(state.month)) p *= 0.85 + 0.15 * Math.min(1, TRANSPORT[state.transport].mud + roadBonus);
   if (state.paved) p *= 1.08;
   return p;
 }
@@ -604,6 +668,7 @@ function economy(state, ratio) {
   let income = Math.round(state.pop * 90 * (LEVIES[state.policies?.levy ?? 0]?.income ?? 1)); // market levies and household contributions
   let upkeep = 0;
   for (const [key, offer] of Object.entries(POLICY_OFFERS)) if (state.policies?.[key]) upkeep += offer.upkeep;
+  upkeep += (state.bridges?.length || 0) * 5000;
   for (const b of done(state)) {
     const d = BUILDINGS[b.type];
     upkeep += d.upkeep || 0;
@@ -772,7 +837,7 @@ function baseState(seed) {
     prices: { maize: 1, tobacco: 1, groundnuts: 1, soya: 1, cotton: 1, sunflower: 1, chambo: 1 },
     soil: 74, forest: 80, hunger: 0, ganyu: 0, drive: 0, drought: false, armyworm: false,
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
-    harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], log: [],
+    harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], roads: [], bridges: [], log: [],
     history: [], showAnnualReport: true, achievements: [], victoryShown: false,
     difficulty: 'normal', droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
@@ -791,6 +856,8 @@ export function migrate(data) {
   out.log = Array.isArray(data.log) ? data.log : [];
   out.history = Array.isArray(data.history) ? data.history : [];
   out.achievements = Array.isArray(data.achievements) ? data.achievements : [];
+  out.roads = Array.isArray(data.roads) ? data.roads : [];
+  out.bridges = Array.isArray(data.bridges) ? data.bridges : [];
   for (const b of out.buildings) {
     if (b.type === 'field') {
       b.soil ??= base.soil;

@@ -92,7 +92,7 @@ function animal(kind, seed) {
 }
 
 // A* over the tile grid; roads are preferred and buildings avoided.
-function findPath(blocked, from, to) {
+function findPath(blocked, from, to, roads) {
   const clampX = (v) => Math.max(0, Math.min(MAP_W - 1, Math.floor(v)));
   const clampZ = (v) => Math.max(0, Math.min(MAP_H - 1, Math.floor(v)));
   const start = clampZ(from[1]) * MAP_W + clampX(from[0]);
@@ -119,7 +119,7 @@ function findPath(blocked, from, to) {
       const n = z * MAP_W + x;
       const t = terrainAt(x, z);
       if (t === T.WATER) continue;
-      let step = t === T.ROAD || t === T.BRIDGE ? 0.6 : t === T.HILL ? 3 : 1;
+      let step = t === T.ROAD || t === T.BRIDGE || roads?.has(n) ? 0.6 : t === T.HILL ? 3 : 1;
       if (blocked.has(n) && n !== goal) step += 12;
       const next = cost[cur] + step * (dx && dz ? 1.414 : 1);
       if (next < cost[n]) {
@@ -167,6 +167,7 @@ export class Agents {
   }
 
   sync(state) {
+    this.roads = new Set([...(state.roads || []), ...(state.bridges || [])].map(([x, z]) => z * MAP_W + x));
     const key = `${state.buildings.map((b) => `${b.id}:${b.type}${b.progress >= 1 ? '!' : ''}`).join()}|${state.transport}|${state.plough}|${Math.round(state.pop / 25)}`;
     if (key === this.key) return;
     this.key = key;
@@ -260,7 +261,7 @@ export class Agents {
     if (!place) [place, activity] = [v.home, kind === 'school' ? 'At home (no school yet)' : 'Helping at home'];
     v.activity = activity;
     const to = place ? this.spot(place) : [24 + rnd() * 12, 24 + rnd() * 10];
-    v.path = findPath(this.blocked, v.pos, to);
+    v.path = findPath(this.blocked, v.pos, to, this.roads);
   }
 
   pick(raycaster) {

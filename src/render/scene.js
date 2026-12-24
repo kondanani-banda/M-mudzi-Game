@@ -1,7 +1,7 @@
 // The 3D world: terrain, river, vegetation, buildings, weather and camera.
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
-import { BUILDINGS, isRainy } from '../sim/data.js';
+import { BUILDINGS, ROAD_DEFS, isRainy } from '../sim/data.js';
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
@@ -212,8 +212,12 @@ export class World {
     this.scene.add(this.ground);
   }
 
-  paintTerrain(rainy) {
+  paintTerrain(rainy, state) {
     const geo = this.ground.geometry;
+    const roads = state?.roads || [];
+    const bridges = state?.bridges || [];
+    const onRoad = (x, z) => roads.some(([rx, rz]) => rx === x && rz === z);
+    const onBridge = (x, z) => bridges.some(([bx, bz]) => bx === x && bz === z);
     const pos = geo.attributes.position;
     const col = geo.attributes.color;
     const c = new THREE.Color();
@@ -239,6 +243,9 @@ export class World {
       c.lerp(bank, smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z)));
       const hill = smooth(HILL.r, 2, Math.hypot(x - HILL.x, z - HILL.z));
       c.lerp(rock, hill * smooth(0.52, 0.72, noise(x * 0.8, z * 0.8)));
+      const tx = Math.floor(x), tz = Math.floor(z);
+      if (onRoad(tx, tz)) c.lerp(state.paved ? tone('#4a4a4a') : road, 0.9);
+      if (onBridge(tx, tz)) c.lerp(tone('#8a6645'), 0.95);
       col.setXYZ(i, c.r, c.g, c.b);
     }
     col.needsUpdate = true;
@@ -423,7 +430,7 @@ export class World {
     this.grid.visible = Boolean(type);
     this.ghost.visible = Boolean(type) && x !== null;
     if (!this.ghost.visible) return;
-    const d = BUILDINGS[type];
+    const d = BUILDINGS[type] || ROAD_DEFS[type];
     this.ghost.scale.set(d.w, 1, d.h);
     this.ghost.position.set(x + d.w / 2, 0.2, z + d.h / 2);
     this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
@@ -440,9 +447,12 @@ export class World {
   // Brings meshes in line with the simulation state.
   sync(state) {
     const rainy = isRainy(state.month);
-    if (rainy !== this.wet) {
+    const roadKey = `${state.roads.length}|${state.bridges.length}`;
+    if (rainy !== this.wet || roadKey !== this.roadKey) {
       this.wet = rainy;
-      this.paintTerrain(rainy);
+      this.roadKey = roadKey;
+      this.paintTerrain(rainy, state);
+      this.syncBridges(state);
       const tuft = this.vegetation.find((v) => v.kind === 'tuft').mesh;
       tuft.material.color.set(rainy ? '#8fae45' : '#c9ab5c');
     }
@@ -482,6 +492,22 @@ export class World {
     }
   }
 
+  syncBridges(state) {
+    if (!this.bridgeGroup) {
+      this.bridgeGroup = new THREE.Group();
+      this.bridgeDeck = new THREE.BoxGeometry(1.06, 0.12, 1.06);
+      this.bridgeMat = new THREE.MeshLambertMaterial({ color: '#8a6645' });
+      this.scene.add(this.bridgeGroup);
+    }
+    this.bridgeGroup.clear();
+    for (const [x, z] of state.bridges) {
+      const m = new THREE.Mesh(this.bridgeDeck, this.bridgeMat);
+      m.position.set(x + 0.5, -0.06, z + 0.5);
+      m.receiveShadow = true;
+      this.bridgeGroup.add(m);
+    }
+  }
+
   syncCrop(entry, b) {
     const stage = b.planted && b.progress >= 1 ? Math.round(b.growth * 10) / 10 : 0;
     const key = `${b.crop}:${stage}`;
@@ -517,6 +543,7 @@ export class World {
     this.buildings.clear();
     this.layoutKey = '';
     this.wet = null;
+    this.roadKey = '';
   }
 
   ray(clientX, clientY) {
