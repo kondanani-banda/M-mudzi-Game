@@ -18,6 +18,11 @@ export const SAVE_VERSION = 1;
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
 export const fmt = (n) => Math.round(n).toLocaleString('en-US');
 
+// Player actions receive whatever the HUD hands them, so every quantity is
+// validated before it touches the state: a bad argument must never be able to
+// create money, erase stock or turn the whole simulation into NaN.
+const amount = (v) => (Number.isFinite(v) ? Math.floor(v) : 0);
+
 // Small seeded generator so games (and tests) are reproducible.
 function rand(state) {
   state.seed = (state.seed + 0x6d2b79f5) | 0;
@@ -57,6 +62,7 @@ export function canPlace(state, type, x, z) {
 
 export function affordability(state, type) {
   const def = BUILDINGS[type];
+  if (!def) return { ok: false, reason: 'Unknown building' };
   if (def.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${def.tier}` };
   if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
   if (state.bricks < (def.bricks || 0)) return { ok: false, reason: 'Not enough bricks (build a kiln)' };
@@ -88,8 +94,9 @@ export function demolish(state, id) {
   const i = state.buildings.findIndex((b) => b.id === id);
   if (i < 0) return { ok: false, reason: 'Nothing there' };
   const [b] = state.buildings.splice(i, 1);
-  if (b.progress < 1) state.money += Math.round(BUILDINGS[b.type].cost / 2);
-  log(state, `Demolished: ${BUILDINGS[b.type].name}`, 'warn', 'build');
+  const def = BUILDINGS[b.type];
+  if (b.progress < 1 && def) state.money += Math.round(def.cost / 2);
+  log(state, `Demolished: ${def ? def.name : 'building'}`, 'warn', 'build');
   refresh(state);
   return { ok: true };
 }
@@ -115,7 +122,7 @@ export function repair(state, id) {
   if (state.money < 80000) return { ok: false, reason: 'Repairs cost MK 80,000' };
   state.money -= 80000;
   b.broken = false;
-  log(state, `${BUILDINGS[b.type].name} repaired`, 'good', 'water');
+  log(state, `${BUILDINGS[b.type] ? BUILDINGS[b.type].name : 'Building'} repaired`, 'good', 'build');
   refresh(state);
   return { ok: true };
 }
@@ -183,12 +190,14 @@ export function salePrice(state, good) {
 // ---------------------------------------------------------------- Player actions
 
 export function sell(state, good, kg) {
-  const amount = Math.min(Math.floor(state.stock[good] ?? 0), Math.floor(kg));
-  if (amount <= 0) return { ok: false, reason: 'Nothing in storage to sell' };
-  const income = Math.round(amount * salePrice(state, good));
-  state.stock[good] -= amount;
+  if (!GOODS[good] || !(amount(kg) > 0)) return { ok: false, reason: 'Nothing in storage to sell' };
+  const inStore = Math.floor(state.stock[good] ?? 0);
+  const sale = Math.min(inStore, amount(kg));
+  if (sale <= 0) return { ok: false, reason: 'Nothing in storage to sell' };
+  const income = Math.round(sale * salePrice(state, good));
+  state.stock[good] -= sale;
   state.money += income;
-  log(state, `Sold ${fmt(amount)} kg of ${GOODS[good].name} for MK ${fmt(income)}`, 'good', 'money');
+  log(state, `Sold ${fmt(sale)} kg of ${GOODS[good].name} for MK ${fmt(income)}`, 'good', 'money');
   refresh(state);
   return { ok: true, income };
 }
@@ -198,12 +207,14 @@ export function maizeBuyPrice(state) {
 }
 
 export function buyMaize(state, kg) {
-  const cost = kg * maizeBuyPrice(state);
+  const quantity = amount(kg);
+  if (!(quantity > 0)) return { ok: false, reason: 'Choose how much maize to buy' };
+  const cost = quantity * maizeBuyPrice(state);
   if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
-  if (state.stock.maize + kg > state.storage) return { ok: false, reason: 'No storage space left' };
+  if (state.stock.maize + quantity > state.storage) return { ok: false, reason: 'No storage space left' };
   state.money -= cost;
-  state.stock.maize += kg;
-  log(state, `Bought ${fmt(kg)} kg of maize from ADMARC`, 'info', 'food');
+  state.stock.maize += quantity;
+  log(state, `Bought ${fmt(quantity)} kg of maize from ADMARC`, 'info', 'food');
   refresh(state);
   return { ok: true };
 }
@@ -214,47 +225,58 @@ export function fertiliserPrice(state, subsidised) {
 }
 
 export function buyFertiliser(state, bags, subsidised) {
-  if (subsidised && bags > state.vouchers) return { ok: false, reason: 'Not enough FISP vouchers left' };
-  const cost = bags * fertiliserPrice(state, subsidised);
+  const quantity = amount(bags);
+  if (!(quantity > 0)) return { ok: false, reason: 'Choose how many bags to buy' };
+  if (subsidised && quantity > state.vouchers) return { ok: false, reason: 'Not enough FISP vouchers left' };
+  const cost = quantity * fertiliserPrice(state, subsidised);
   if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
   state.money -= cost;
-  state.fertiliser += bags;
-  if (subsidised) state.vouchers -= bags;
-  log(state, `${bags} bags of fertilizer delivered`, 'good', 'farm');
+  state.fertiliser += quantity;
+  if (subsidised) state.vouchers -= quantity;
+  log(state, `${quantity} bags of fertilizer delivered`, 'good', 'farm');
   return { ok: true };
 }
 
 export function buyFuel(state, litres) {
-  const cost = litres * FUEL_PRICE;
+  const quantity = amount(litres);
+  if (!(quantity > 0)) return { ok: false, reason: 'Choose how much diesel to buy' };
+  const cost = quantity * FUEL_PRICE;
   if (state.money < cost) return { ok: false, reason: 'Not enough kwacha' };
   state.money -= cost;
-  state.fuel += litres;
+  state.fuel += quantity;
   refresh(state);
   return { ok: true };
 }
 
 export function setGanyu(state, delta) {
-  state.ganyu = Math.max(-3, Math.min(5, state.ganyu + delta));
+  const step = amount(delta);
+  if (!step) return { ok: false, reason: 'No change' };
+  state.ganyu = Math.max(-3, Math.min(5, state.ganyu + step));
+  refresh(state);
   return { ok: true };
 }
 
 export const loanLimit = (state) => (countDone(state, 'hall') ? 1.5 : 1) * (state.microfinance ? 3000000 : 900000);
 export const interestRate = (state) => (state.microfinance ? 0.025 : 0.05);
 
-export function takeLoan(state, amount) {
-  if (state.debt + amount > loanLimit(state)) return { ok: false, reason: 'The savings pool cannot lend that much' };
-  state.debt += amount;
-  state.money += amount;
-  log(state, `VSLA loan of MK ${fmt(amount)} received`, 'info', 'money');
+export function takeLoan(state, value) {
+  const loan = amount(value);
+  if (!(loan > 0)) return { ok: false, reason: 'Choose an amount to borrow' };
+  if (state.debt + loan > loanLimit(state)) return { ok: false, reason: 'The savings pool cannot lend that much' };
+  state.debt += loan;
+  state.money += loan;
+  log(state, `VSLA loan of MK ${fmt(loan)} received`, 'info', 'money');
   return { ok: true };
 }
 
-export function repayLoan(state, amount) {
-  const pay = Math.min(amount, state.debt, state.money);
+export function repayLoan(state, value) {
+  const offer = amount(value);
+  if (!(offer > 0)) return { ok: false, reason: 'Nothing to repay' };
+  const pay = Math.min(offer, state.debt, state.money);
   if (pay <= 0) return { ok: false, reason: 'Nothing to repay' };
   state.debt -= pay;
   state.money -= pay;
-  return { ok: true };
+  return { ok: true, paid: pay };
 }
 
 function upgrade(state, key, list) {
@@ -407,12 +429,19 @@ function economy(state, ratio) {
     let earn = (d.income || 0) * ratio * (0.6 + state.happiness / 250);
     b.profit = 0;
     if (b.type === 'chigayo') {
-      if (state.power) earn *= 1.25;
-      else if (state.fuel >= MILL_FUEL) state.fuel -= MILL_FUEL;
-      else {
-        earn *= state.fuel / MILL_FUEL;
+      const fuelUse = state.fuel / MILL_FUEL;
+      if (state.power) {
+        earn *= 1.25;
+        state.millDry = false;
+      } else if (state.fuel >= MILL_FUEL) {
+        state.fuel -= MILL_FUEL;
+        state.millDry = false;
+      } else {
+        // Run the mill as far as the remaining diesel allows, then stop it.
+        earn *= fuelUse;
         state.fuel = 0;
-        log(state, 'Maize Mill has run out of diesel', 'warn', 'fire');
+        if (!state.millDry) log(state, 'Maize Mill has run out of diesel', 'warn', 'fire');
+        state.millDry = true;
       }
     }
     if (b.type === 'fishery') {
@@ -483,7 +512,9 @@ function events(state) {
   if ((m === 0 || m === 1) && rand(state) < 0.15) {
     const lost = Math.round(state.stock.maize * 0.08);
     state.stock.maize -= lost;
-    log(state, `River flooding: roads are cut and ${fmt(lost)} kg of grain was spoiled`, 'bad', 'rain');
+    log(state, lost > 0
+      ? `River flooding: roads are cut and ${fmt(lost)} kg of grain was spoiled`
+      : 'River flooding: roads are cut and the crossing is impassable', 'bad', 'rain');
   }
   if (isRainy(m) && state.health < 60 && rand(state) < 0.25) {
     const lost = Math.ceil(state.pop * 0.01);
@@ -545,7 +576,7 @@ function baseState(seed) {
     prices: { maize: 1, tobacco: 1, groundnuts: 1, soya: 1, cotton: 1, sunflower: 1, chambo: 1 },
     soil: 74, forest: 80, hunger: 0, ganyu: 0, drive: 0, drought: false, armyworm: false,
     transport: 0, plough: 0, energy: 0, irrigation: false, microfinance: false, paved: false,
-    harvested: 0, lastIncome: 0, lastUpkeep: 0, buildings: [], log: [],
+    harvested: 0, lastIncome: 0, lastUpkeep: 0, millDry: false, buildings: [], log: [],
   };
 }
 
@@ -593,6 +624,87 @@ export function createGame(scenario = 'centre', seed = 265) {
     log(state, 'Rainy season has arrived', 'info', 'rain');
   }
   return state;
+}
+
+// Rebuilds a playable state from whatever came out of the save slot. Saves are
+// plain JSON in localStorage, so a truncated, hand-edited or future-version
+// snapshot must not be able to wedge the simulation with NaN or ghost buildings.
+const SCALARS = ['pop', 'popDelta', 'money', 'debt', 'bricks', 'fertiliser', 'vouchers', 'fuel',
+  'soil', 'forest', 'hunger', 'ganyu', 'drive', 'transport', 'plough', 'energy', 'tier', 'year',
+  'month', 'harvested', 'lastIncome', 'lastUpkeep', 'nextId', 'seed'];
+const FLAGS = ['won', 'drought', 'armyworm', 'irrigation', 'microfinance', 'paved', 'millDry'];
+const STEPS = { transport: TRANSPORT, plough: PLOUGH, energy: ENERGY };
+
+export function loadGame(data) {
+  if (!data || typeof data !== 'object' || data.version !== SAVE_VERSION) return null;
+  const base = baseState(Number.isFinite(data.seed) ? data.seed : 265);
+  const out = { ...base, ...data };
+  for (const key of SCALARS) if (!Number.isFinite(out[key])) out[key] = base[key];
+  for (const key of FLAGS) out[key] = Boolean(out[key]);
+  for (const [key, list] of Object.entries(STEPS)) {
+    out[key] = Math.min(list.length - 1, Math.max(0, Math.round(out[key])));
+  }
+  out.stock = { ...base.stock, ...(data.stock && typeof data.stock === 'object' ? data.stock : {}) };
+  out.prices = { ...base.prices, ...(data.prices && typeof data.prices === 'object' ? data.prices : {}) };
+  for (const key of Object.keys(out.stock)) {
+    if (!Number.isFinite(out.stock[key]) || out.stock[key] < 0) out.stock[key] = base.stock[key] ?? 0;
+  }
+  for (const key of Object.keys(out.prices)) {
+    if (!Number.isFinite(out.prices[key])) out.prices[key] = base.prices[key] ?? 1;
+    out.prices[key] = clamp(out.prices[key], 0.5, 2);
+  }
+  out.month = Math.min(11, Math.max(0, Math.round(out.month)));
+  out.year = Math.max(1, Math.round(out.year));
+  out.tier = Math.min(TIERS.length, Math.max(1, Math.round(out.tier)));
+  out.pop = Math.max(20, Math.round(out.pop));
+  out.ganyu = Math.min(5, Math.max(-3, Math.round(out.ganyu)));
+  out.drive = Math.max(0, Math.round(out.drive));
+  out.hunger = clamp(out.hunger, 0, 1);
+  out.soil = clamp(out.soil, 15, 100);
+  out.forest = clamp(out.forest, 0, 100);
+
+  const saved = Array.isArray(data.buildings) ? data.buildings : [];
+  out.buildings = saved
+    .filter((b) => b && BUILDINGS[b.type] && Number.isFinite(b.x) && Number.isFinite(b.z))
+    .map((b) => ({
+      ...b,
+      x: Math.round(b.x),
+      z: Math.round(b.z),
+      progress: Number.isFinite(b.progress) ? clamp(b.progress, 0, 1) : 1,
+      broken: Boolean(b.broken),
+    }));
+  for (const b of out.buildings) {
+    if (b.type !== 'field') continue;
+    if (!CROPS[b.crop]) b.crop = 'maize';
+    b.planted = Boolean(b.planted);
+    b.fertilise = b.fertilise !== false;
+    b.fertilised = Boolean(b.fertilised);
+    b.offSeason = Boolean(b.offSeason);
+    b.growth = Number.isFinite(b.growth) ? clamp(b.growth, 0, 1) : 0;
+    b.months = Number.isFinite(b.months) ? Math.max(0, b.months) : 0;
+    b.care = Number.isFinite(b.care) ? Math.max(0, b.care) : 0;
+  }
+  const highest = out.buildings.reduce((id, b) => (Number.isFinite(b.id) ? Math.max(id, b.id) : id), 0);
+  out.nextId = Math.max(1, Math.round(out.nextId), highest + 1);
+  const ids = new Set();
+  for (const b of out.buildings) {
+    if (!Number.isFinite(b.id) || ids.has(b.id)) b.id = out.nextId++;
+    ids.add(b.id);
+  }
+  // Every entry the chronicle renders needs a month and a year.
+  out.log = (Array.isArray(data.log) ? data.log : [])
+    .filter((e) => e && typeof e.text === 'string')
+    .slice(0, 40)
+    .map((e) => ({
+      id: Number.isFinite(e.id) ? e.id : out.nextId++,
+      text: e.text,
+      level: typeof e.level === 'string' ? e.level : 'info',
+      icon: typeof e.icon === 'string' ? e.icon : 'info',
+      year: Number.isFinite(e.year) ? e.year : out.year,
+      month: Number.isFinite(e.month) ? Math.min(11, Math.max(0, Math.round(e.month))) : out.month,
+    }));
+  refresh(out);
+  return out;
 }
 
 export { MAP_W, MAP_H };

@@ -390,8 +390,6 @@ export class World {
   makeGhost() {
     this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 0.35, 1), new THREE.MeshBasicMaterial({ color: '#52e06a', transparent: true, opacity: 0.45, depthWrite: false }));
     this.ghost.visible = false;
-    this.grid = new THREE.GridHelper(1, 1);
-    this.grid.visible = false;
     const lines = [];
     for (let x = 0; x <= MAP_W; x++) lines.push(x, 0.05, 0, x, 0.05, MAP_H);
     for (let z = 0; z <= MAP_H; z++) lines.push(0, 0.05, z, MAP_W, 0.05, z);
@@ -507,13 +505,18 @@ export class World {
 
   ray(clientX, clientY) {
     const r = this.renderer.domElement.getBoundingClientRect();
-    this.raycaster.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera);
+    this.ndc ??= new THREE.Vector2();
+    this.ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
     return this.raycaster;
   }
 
+  // Ground hit for a screen point. The vector is reused: copy it if it must
+  // outlive the call (see viewCorners in main.js).
   groundPoint(clientX, clientY) {
-    const out = new THREE.Vector3();
-    return this.ray(clientX, clientY).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), out);
+    this.groundPlane ??= new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this.groundOut ??= new THREE.Vector3();
+    return this.ray(clientX, clientY).ray.intersectPlane(this.groundPlane, this.groundOut);
   }
 
   pickBuilding(clientX, clientY, state) {

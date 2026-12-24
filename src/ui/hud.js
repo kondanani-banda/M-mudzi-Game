@@ -49,7 +49,8 @@ function upgradeRow(state, key, list, action) {
   const next = list[state[key] + 1];
   if (!next) return `<p>Now: <b>${now.name}</b> — fully upgraded.</p>`;
   const locked = next.tier > state.tier;
-  return `<p>Now: <b>${now.name}</b></p>${btn(action, `Upgrade to ${next.name} — MK ${fmt(next.cost)}`, { off: locked || state.money < next.cost })}
+  const missing = next.needs && !sim.countDone(state, next.needs);
+  return `<p>Now: <b>${now.name}</b></p>${btn(action, `Upgrade to ${next.name} — MK ${fmt(next.cost)}`, { off: locked || missing || state.money < next.cost })}
     ${locked ? `<p class="dim">Unlocks at tier ${next.tier}.</p>` : ''}${next.needs ? `<p class="dim">Needs a ${BUILDINGS[next.needs].name}.</p>` : ''}`;
 }
 
@@ -74,11 +75,17 @@ const PANELS = {
   transport: (s) => ['Kabaza & Transport', `${upgradeRow(s, 'transport', TRANSPORT, 'transport')}
     <p class="dim">Better transport raises farm-gate prices and copes with rainy-season mud. Current price factor: ${Math.round(TRANSPORT[s.transport].bonus * 100)}%.</p>
     ${s.tier >= 3 ? (s.paved ? '<p class="up">The main road is paved.</p>' : btn('flag', `Pave the main road — MK ${fmt(PAVE_COST)}`, { arg: 'paved', off: s.money < PAVE_COST })) : ''}`],
-  fisp: (s) => ['FISP / AIP Input Subsidy', `<div class="row"><span>Vouchers left</span><b>${s.vouchers} bags</b></div>
+  fisp: (s) => {
+    // Never strand a handful of vouchers: buy up to six, or whatever is left.
+    const sub = Math.min(sim.BAGS_PER_FIELD, s.vouchers);
+    return ['FISP / AIP Input Subsidy', `<div class="row"><span>Vouchers left</span><b>${s.vouchers} bags</b></div>
     <div class="row"><span>Fertilizer in store</span><b>${s.fertiliser} bags</b></div>
     <p class="dim">Each field uses ${sim.BAGS_PER_FIELD} bags (+50% yield over none). New vouchers arrive every October.</p>
-    <div class="buttons">${btn('fert', `6 bags subsidised — MK ${fmt(6 * sim.FERT_SUBSIDISED)}`, { arg: '6:1', off: s.vouchers < 6 })}
-    ${btn('fert', `6 bags commercial — MK ${fmt(6 * sim.fertiliserPrice(s, false))}`, { arg: '6:0' })}</div>`],
+    <div class="buttons">
+    ${sub ? btn('fert', `${sub} bag${sub === 1 ? '' : 's'} subsidised — MK ${fmt(sub * sim.FERT_SUBSIDISED)}`, { arg: `${sub}:1` })
+      : btn('fert', 'No vouchers left', { off: true })}
+    ${btn('fert', `${sim.BAGS_PER_FIELD} bags commercial — MK ${fmt(sim.BAGS_PER_FIELD * sim.fertiliserPrice(s, false))}`, { arg: `${sim.BAGS_PER_FIELD}:0` })}</div>`];
+  },
   community: (s) => {
     const l = sim.labour(s);
     return ['Community & Ganyu Labour', `<div class="row"><span>Workforce</span><b>${l.available} (need ${l.demand})</b></div>
@@ -243,6 +250,7 @@ export class HUD {
     this.set('#alerts', alerts.slice(0, 6).join(''));
 
     const panel = this.$('#panel');
+    if (this.open && !PANELS[this.open]) this.open = null; // unknown panel id: never crash the HUD
     panel.hidden = !this.open;
     if (this.open) {
       const [title, body] = PANELS[this.open](state);

@@ -8,7 +8,7 @@ are generated in code.
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173
+npm run dev      # http://localhost:3000
 npm test         # simulation tests, including automated playthroughs
 npm run build    # static site in dist/
 npm run standalone   # one self-contained mmudzi-standalone.html, no server needed
