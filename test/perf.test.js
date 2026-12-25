@@ -19,6 +19,8 @@ test('every tier describes a cheaper picture than the one above it', () => {
     assert.ok(better.villagers >= worse.villagers);
     assert.ok(better.animals >= worse.animals);
     if (worse.shadows) assert.ok(better.shadowSize >= worse.shadowSize);
+    assert.ok(better.shadowExtent >= worse.shadowExtent, 'a better tier may not shrink the shadow box');
+    assert.ok(better.treeShadows >= worse.treeShadows ? 1 : 0);
   }
   assert.equal(QUALITY.minimum.shadows, false);
   // Leafy canopies are the most expensive thing on screen, so the cheap tiers
@@ -81,11 +83,18 @@ test('headroom raises quality again, but only after a long quiet spell', () => {
   assert.ok(governor.index > TIERS.indexOf('low'), `expected an upgrade, still at ${governor.tier}`);
 });
 
-test('stalls and hidden tabs do not trigger a downgrade', () => {
+test('one stall is forgiven, a run of freezes is not', () => {
   const governor = new PerfGovernor({ tier: 'high', cooldown: 10 });
-  for (let i = 0; i < 100; i++) governor.sample(1.2); // 1.2s hitch each time
-  assert.equal(governor.tier, 'high');
-  assert.equal(governor.samples.length, 0);
+  // A single 1.2s hitch (a tab switch, a shader compile) among healthy frames.
+  feed(governor, 12, 20);
+  governor.sample(1.2);
+  feed(governor, 12, 40);
+  assert.equal(governor.tier, 'high', 'one stall among fast frames must not cost detail');
+
+  // A phone that keeps freezing: quarter-second stalls between short frames.
+  const frozen = new PerfGovernor({ tier: 'low', cooldown: 10 });
+  for (let i = 0; i < 120; i++) frozen.sample(i % 3 === 0 ? 0.28 : 0.012);
+  assert.equal(frozen.tier, 'minimum', `freezes must reach the floor, got ${frozen.tier}`);
   governor.pause();
   feed(governor, 50, 300);
   assert.equal(governor.tier, 'high');
@@ -93,6 +102,14 @@ test('stalls and hidden tabs do not trigger a downgrade', () => {
   feed(governor, 50, 120);
   // 20 fps is severe, so the governor skips a tier rather than creeping down.
   assert.ok(governor.index < TIERS.indexOf('high'), `expected a downgrade, got ${governor.tier}`);
+});
+
+test('a device crawling at a few frames a second still loses detail', () => {
+  // The old governor dropped every frame slower than 250 ms as "not steady
+  // state", so a phone rendering at 3 fps stayed on the tier that broke it.
+  const governor = new PerfGovernor({ tier: 'high', cooldown: 100 });
+  feed(governor, 333, 200);
+  assert.equal(governor.tier, 'minimum');
 });
 
 test('the reported fps tracks the frame time', () => {
