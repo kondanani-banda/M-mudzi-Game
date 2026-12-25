@@ -90,6 +90,14 @@ function notify(text) {
   toast = { text, until: performance.now() + 2600 };
 }
 
+// Declared before anything can touch them: applyQuality() runs during module
+// evaluation, and a `let` read before its declaration is a fatal ReferenceError
+// that takes the whole game with it (a blank screen, no message).
+let worldDirty = false;
+let worldBusy = false;
+// Counted so one broken system costs frames, never the whole loop.
+let loopErrors = 0;
+
 const badge = document.createElement('div');
 badge.id = 'perf';
 badge.title = 'Frames per second and graphics quality — tap to change';
@@ -161,10 +169,6 @@ function begin(next, slot = ui.slot) {
 // merged chunk and the crowd. Doing that inside a pointer handler froze the
 // game while dragging a row of buildings, so it is a request that the next
 // frame fulfils once, however many things changed.
-let worldDirty = false;
-let worldBusy = false;
-// Counted so one broken system costs frames, never the whole loop.
-let loopErrors = 0;
 function refreshWorld() {
   worldDirty = true;
 }
