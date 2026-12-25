@@ -125,6 +125,12 @@ export class World {
     this.treeRound = quality.treeRound ?? 1;
     this.cropDensity = quality.crops ?? 1;
     this.shadowHz = quality.shadowHz ?? 60;
+    // The shadow camera only has to cover what is on screen. A phone tier uses
+    // a tight box around the view: a village-wide box meant every tree and hut
+    // on the map was re-rendered into the depth map for shadows nobody sees.
+    this.shadowExtent = quality.shadowExtent ?? 40;
+    this.treeShadows = quality.treeShadows ?? true;
+    this.sunAt = [28, 22];
     this.smokeCap = quality.smoke ?? 60;
     this.shadowClock = 0;
     this.renderer = new THREE.WebGLRenderer({ antialias: quality.antialias === true, powerPreference: 'high-performance' });
@@ -158,7 +164,7 @@ export class World {
     this.sun.target.position.set(28, 0, 22);
     this.sun.castShadow = quality.shadows !== false;
     this.sun.shadow.mapSize.set(quality.shadowSize || 512, quality.shadowSize || 512);
-    Object.assign(this.sun.shadow.camera, { left: -42, right: 42, top: 38, bottom: -38, near: 1, far: 110 });
+    this.applyShadowBox();
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.03;
     this.scene.add(this.hemi, this.sun, this.sun.target);
@@ -222,6 +228,21 @@ export class World {
     this.camera.position.copy(this.controls.target).add(offset);
   }
 
+  // Fits the sun's shadow camera to the current tier around the view centre.
+  applyShadowBox() {
+    if (!this.sun?.shadow) return;
+    const e = Math.max(8, Math.min(60, this.shadowExtent));
+    const cam = this.sun.shadow.camera;
+    cam.left = -e;
+    cam.right = e;
+    cam.top = e * 0.9;
+    cam.bottom = -e * 0.9;
+    cam.near = 1;
+    cam.far = 110;
+    cam.updateProjectionMatrix();
+    if (this.renderer) this.renderer.shadowMap.needsUpdate = true;
+  }
+
   // Applies a quality tier: render resolution, shadow budget, how much scenery
   // and rain is drawn. Called by the frame-time governor as the device copes.
   setQuality(q) {
@@ -245,6 +266,16 @@ export class World {
         if (!o.material) return;
         for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.needsUpdate = true;
       });
+    }
+    if (q.shadowExtent && q.shadowExtent !== this.shadowExtent) {
+      this.shadowExtent = q.shadowExtent;
+      this.applyShadowBox();
+    }
+    if (q.treeShadows !== undefined && q.treeShadows !== this.treeShadows) {
+      this.treeShadows = q.treeShadows;
+      // Trees were the bulk of the shadow pass; cheap tiers drop them from it.
+      for (const { kind, mesh } of this.vegetation) mesh.castShadow = kind !== 'tuft' && this.treeShadows;
+      this.renderer.shadowMap.needsUpdate = true;
     }
     const size = shadowsOn ? q.shadowSize : 0;
     if (size && this.sun.shadow.mapSize.x !== size) {
@@ -460,7 +491,7 @@ export class World {
       // are closed, so they cull their back faces.
       const material = kind === 'tuft' ? MATERIAL.clone() : SOLID;
       const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i, this.treeRound), material, list.length);
-      mesh.castShadow = kind !== 'tuft';
+      mesh.castShadow = kind !== 'tuft' && this.treeShadows;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
@@ -869,6 +900,16 @@ export class World {
     this.camera.position.z += cz - t.z;
     t.set(cx, 0, cz);
     this.controls.update();
+    // The sun's shadow box follows the view, so only what the player is looking
+    // at is rendered into the depth map.
+    if (Math.abs(cx - this.sunAt[0]) > 4 || Math.abs(cz - this.sunAt[1]) > 4) {
+      this.sunAt = [cx, cz];
+      this.sun.target.position.set(cx, 0, cz);
+      // Same direction as the light was set up with; only its target moves.
+      this.sun.position.set(cx - 32, 30, cz + 18);
+      this.sun.target.updateMatrixWorld();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     // Shadow maps are re-rendered on a schedule: at 60 Hz that is every frame,
     // on a phone a handful of times a second, which nobody notices and the GPU
     // certainly does.

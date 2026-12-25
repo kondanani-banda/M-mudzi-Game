@@ -84,3 +84,12 @@ test('random pairs across the whole map all terminate with a destination', () =>
     }
   }
 });
+
+test('trips do not leak state into each other', () => {
+  // The frontier lives in module-level typed arrays, so a trip that forgets to
+  // reset them would hand the next villager a path from the previous one.
+  const first = findPath(new Set(), [20.5, 30.5], [40.5, 12.5]);
+  for (let i = 0; i < 500; i++) findPath(new Set(), [8.5, 8.5], [70.5, 60.5]);
+  const again = findPath(new Set(), [20.5, 30.5], [40.5, 12.5]);
+  assert.deepEqual(again, first);
+});

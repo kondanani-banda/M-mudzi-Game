@@ -10,20 +10,24 @@ export const TIERS = ['minimum', 'low', 'medium', 'high'];
 
 export const QUALITY = {
   high: {
-    pixelRatio: 1.5, antialias: true, shadowSize: 1536, shadows: true, shadowHz: 60,
+    pixelRatio: 1.5, antialias: true, shadowSize: 1536, shadows: true, shadowHz: 60, shadowExtent: 40,
+    treeShadows: true,
     vegetation: 1, treeRound: 1, crops: 1, rain: 2600, terrain: 1, smoke: 60, villagers: 130, animals: 44,
   },
   medium: {
-    pixelRatio: 1.25, antialias: false, shadowSize: 1024, shadows: true, shadowHz: 30,
+    pixelRatio: 1.25, antialias: false, shadowSize: 1024, shadows: true, shadowHz: 30, shadowExtent: 28,
+    treeShadows: false,
     vegetation: 0.8, treeRound: 0, crops: 0.85, rain: 1800, terrain: 0.75, smoke: 36, villagers: 100, animals: 34,
   },
   low: {
-    pixelRatio: 1, antialias: false, shadowSize: 512, shadows: true, shadowHz: 15,
+    pixelRatio: 1, antialias: false, shadowSize: 512, shadows: true, shadowHz: 15, shadowExtent: 22,
+    treeShadows: false,
     vegetation: 0.55, treeRound: 0, crops: 0.7, rain: 900, terrain: 0.55, smoke: 16, villagers: 70, animals: 22,
   },
   minimum: {
-    pixelRatio: 0.85, antialias: false, shadowSize: 0, shadows: false, shadowHz: 0,
-    vegetation: 0.28, treeRound: 0, crops: 0.5, rain: 400, terrain: 0.4, smoke: 0, villagers: 45, animals: 12,
+    pixelRatio: 0.75, antialias: false, shadowSize: 0, shadows: false, shadowHz: 0, shadowExtent: 16,
+    treeShadows: false,
+    vegetation: 0.28, treeRound: 0, crops: 0.4, rain: 300, terrain: 0.3, smoke: 0, villagers: 36, animals: 8,
   },
 };
 
@@ -67,6 +71,8 @@ export class PerfGovernor {
     this.fastRun = 0;
     this.slowRun = 0;
     this.framesSinceEval = 0;
+    this.freezes = 0;
+    this.worst = 0;
     this.fps = 60;
     this.listeners = [];
     this.paused = false;
@@ -108,33 +114,48 @@ export class PerfGovernor {
     this.since = 0;
     this.slowRun = 0;
     this.fastRun = 0;
+    this.freezes = 0;
+    this.worst = 0;
     for (const fn of this.listeners) fn(this.tier, this.quality);
   }
 
   sample(dtSeconds) {
     const ms = dtSeconds * 1000;
-    // Ignore stalls (background tab, devtools, shader compile): they say
-    // nothing about steady-state cost and would drag quality down unfairly.
-    if (this.paused || !(ms > 0) || ms > 250) return;
-    this.samples.push(ms);
+    if (this.paused || !(ms > 0)) return;
+    // A frame this long is a freeze the player can see. It used to be dropped
+    // as "not steady state", which meant a phone stuck at two frames a second
+    // never registered as slow and never lost detail. Freezes are counted
+    // separately, and the sample is capped rather than discarded, so a single
+    // hitch still cannot drag a healthy window down.
+    if (ms > 100) this.freezes += 1;
+    this.worst = Math.max(this.worst, ms);
+    this.samples.push(Math.min(250, ms));
     if (this.samples.length > this.window) this.samples.shift();
     this.since += ms;
     this.framesSinceEval += 1;
-    this.fps += (1000 / ms - this.fps) * 0.08;
+    this.fps += (1000 / Math.min(250, ms) - this.fps) * 0.08;
     // Judge at most once per window so a single janky stretch is weighed once.
     if (this.samples.length < this.window || this.framesSinceEval < this.window) return;
     this.framesSinceEval = 0;
 
     const sorted = [...this.samples].sort((a, b) => a - b);
     const median = sorted[sorted.length >> 1];
-    if (median > this.slow) {
+    const freezes = this.freezes;
+    const worst = this.worst;
+    this.freezes = 0;
+    this.worst = 0;
+    // A window is bad when the typical frame is slow *or* when the game keeps
+    // freezing, even if the frames in between are quick.
+    if (median > this.slow || freezes >= 3) {
       this.fastRun = 0;
       // Two slow windows in a row: one bad window can just be a heavy moment
       // (a month ticking over, a wave of smoke) rather than the device.
       this.slowRun += 1;
       if (this.index > 0 && this.slowRun >= 2 && this.since >= this.cooldown) {
-        // Severely slow (below ~23 fps) means "this tier is hopeless": skip one.
-        this.adopt(this.index - (median > this.slow * 2 ? 2 : 1));
+        // Hopeless (well under 30 fps, quarter-second freezes) skips two tiers
+        // so a phone is not left crawling for another ten seconds.
+        const hopeless = median > this.slow * 2 || worst > 200 || freezes >= 6;
+        this.adopt(this.index - (hopeless ? 2 : 1));
       }
       return;
     }

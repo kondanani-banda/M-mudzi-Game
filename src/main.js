@@ -122,6 +122,11 @@ badge.addEventListener('click', () => {
   notify(pinned ? `Graphics fixed to ${pinned}` : 'Graphics set to automatic');
 });
 
+// A hidden tab only produces meaningless frame times.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) governor.pause();
+  else if (!pinned) governor.resume();
+});
 // A lost context (GPU reset, driver hiccup) should recover instead of freezing.
 world.renderer.domElement.addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
@@ -152,7 +157,17 @@ function begin(next, slot = ui.slot) {
   refreshWorld();
 }
 
+// Rebuilding the world from the state costs a few milliseconds — a model, a
+// merged chunk and the crowd. Doing that inside a pointer handler froze the
+// game while dragging a row of buildings, so it is a request that the next
+// frame fulfils once, however many things changed.
+let worldDirty = false;
 function refreshWorld() {
+  worldDirty = true;
+}
+function syncWorld() {
+  if (!worldDirty) return;
+  worldDirty = false;
   world.sync(state);
   agents.sync(state);
 }
@@ -572,6 +587,8 @@ let time = 0;
 let sinceHud = 1;
 let sinceMap = 1;
 let sinceBadge = 0;
+let cpuMs = 0;
+let peakMs = 0;
 function frame(now) {
   // The governor sees the real frame time; the simulation gets a clamped one so
   // a long stall cannot teleport everybody across the map.
@@ -579,6 +596,9 @@ function frame(now) {
   const dt = Math.min(0.1, raw);
   last = now;
   time += dt;
+  peakMs = Math.max(peakMs, raw * 1000);
+  const t0 = performance.now();
+  syncWorld();
   const speed = started && hud.$('#modal').hidden ? ui.speed : 0;
   ui.monthProgress += (dt * speed) / MONTH_SECONDS;
   if (ui.monthProgress >= 1) {
@@ -606,16 +626,26 @@ function frame(now) {
     sinceBadge = 0;
     const used = world.renderer.info.render;
     badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}${pinned ? '*' : ''}`
-      + ` · ${used.calls} draws · ${Math.round(used.triangles / 1000)}k tris`;
+      + ` · ${used.calls} draws · ${Math.round(used.triangles / 1000)}k tris`
+      + ` · cpu ${cpuMs < 10 ? cpuMs.toFixed(1) : Math.round(cpuMs)}ms`
+      + ` · worst ${Math.round(peakMs)}ms`;
+    peakMs = 0;
   }
+  // Panels are redrawn on a budget: when frames are long, redrawing the HUD or
+  // the minimap only makes them longer, so a struggling device gets them less
+  // often instead of more.
+  const strained = raw > 0.05 || governor.fps < 40;
   sinceHud += dt;
-  const hudDue = sinceHud > 0.3;
+  const hudDue = sinceHud > (strained ? 0.7 : 0.3);
   if (hudDue) sinceHud = 0;
   sinceMap += dt;
-  const mapDue = sinceMap > 0.6;
+  const mapDue = sinceMap > (strained ? 1.4 : 0.6);
   if (mapDue) sinceMap = 0;
   if (hudDue || ui.placing) draw(hudDue);
   if (mapDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
+  // Our own script time, smoothed. If this is small while frames are long, the
+  // time is going to the GPU, not to JavaScript.
+  cpuMs += (performance.now() - t0 - cpuMs) * 0.1;
   requestAnimationFrame(frame);
 }
 

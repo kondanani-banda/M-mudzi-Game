@@ -127,93 +127,109 @@ function vehicle(kind) {
 
 // A* over the tile grid; roads are preferred and buildings avoided.
 //
-// The open list is a binary heap and every tile is expanded at most once. The
-// previous version scanned a flat array on every pop and compared float64
-// candidates against float32-rounded costs, which let tiles be "improved" over
-// and over: on a busy map the queue grew into the hundreds of thousands and the
-// game froze. Costs are float64 here so a candidate only wins when it is really
-// cheaper.
+// Two things matter here beyond correctness. The frontier is a binary heap held
+// in typed arrays: an earlier version pushed a fresh [priority, node] array per
+// edge, which at two villager trips a frame was hundreds of thousands of
+// throwaway objects an hour and the garbage collector's cue to stall the game.
+// And every buffer is reused, so planning allocates nothing at all.
 const NEIGHBOURS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-
-function heapPush(heap, priority, node) {
-  heap.push([priority, node]);
-  let i = heap.length - 1;
-  while (i > 0) {
-    const parent = (i - 1) >> 1;
-    if (heap[parent][0] <= heap[i][0]) break;
-    [heap[parent], heap[i]] = [heap[i], heap[parent]];
-    i = parent;
-  }
-}
-
-function heapPop(heap) {
-  const top = heap[0];
-  const last = heap.pop();
-  if (heap.length) {
-    heap[0] = last;
-    let i = 0;
-    for (;;) {
-      const left = i * 2 + 1;
-      const right = left + 1;
-      let best = i;
-      if (left < heap.length && heap[left][0] < heap[best][0]) best = left;
-      if (right < heap.length && heap[right][0] < heap[best][0]) best = right;
-      if (best === i) break;
-      [heap[best], heap[i]] = [heap[i], heap[best]];
-      i = best;
-    }
-  }
-  return top;
-}
-
-// Scratch buffers reused by every path request: villager planning used to
-// allocate three typed arrays per call, which is pure garbage-collector work on
-// a phone.
 const PATH_SIZE = MAP_W * MAP_H;
+// Each tile can be pushed once per neighbour, so this is a safe ceiling.
+const HEAP_SIZE = PATH_SIZE * 8;
+const NEXT_X = NEIGHBOURS.map(([dx]) => dx);
+const NEXT_Z = NEIGHBOURS.map(([, dz]) => dz);
+
 const costBuf = new Float64Array(PATH_SIZE);
 const prevBuf = new Int32Array(PATH_SIZE);
 const settledBuf = new Uint8Array(PATH_SIZE);
+const heapCost = new Float64Array(HEAP_SIZE);
+const heapNode = new Int32Array(HEAP_SIZE);
+let heapTop = 0;
+
+// A trip that has to expand the whole map is not worth finishing: the villager
+// walks straight instead, which looks the same from the camera.
+const MAX_EXPANSIONS = 9000;
 
 export function findPath(blocked, from, to, roads) {
   const clampX = (v) => Math.max(0, Math.min(MAP_W - 1, Math.floor(v) || 0));
   const clampZ = (v) => Math.max(0, Math.min(MAP_H - 1, Math.floor(v) || 0));
   const start = clampZ(from[1]) * MAP_W + clampX(from[0]);
   const goal = clampZ(to[1]) * MAP_W + clampX(to[0]);
+  const straight = [[to[0], to[1]]];
+  if (start === goal) return straight;
   const gx = goal % MAP_W;
   const gz = (goal / MAP_W) | 0;
   const cost = costBuf.fill(Infinity);
   const prev = prevBuf.fill(-1);
   const settled = settledBuf.fill(0);
-  const heap = [];
+  heapTop = 0;
   cost[start] = 0;
-  heapPush(heap, 0, start);
-  while (heap.length) {
-    const cur = heapPop(heap)[1];
+  heapCost[0] = 0;
+  heapNode[0] = start;
+  heapTop = 1;
+  let expanded = 0;
+  while (heapTop > 0 && expanded < MAX_EXPANSIONS) {
+    // Pop the cheapest frontier tile: move the last entry to the root and let
+    // it fall to its place.
+    const cur = heapNode[0];
+    const curCost = heapCost[0];
+    heapTop -= 1;
+    if (heapTop > 0) {
+      const lastCost = heapCost[heapTop];
+      const lastNode = heapNode[heapTop];
+      let i = 0;
+      for (;;) {
+        const left = i * 2 + 1;
+        if (left >= heapTop) break;
+        const right = left + 1;
+        const child = right < heapTop && heapCost[right] < heapCost[left] ? right : left;
+        if (heapCost[child] >= lastCost) break;
+        heapCost[i] = heapCost[child];
+        heapNode[i] = heapNode[child];
+        i = child;
+      }
+      heapCost[i] = lastCost;
+      heapNode[i] = lastNode;
+    }
     if (settled[cur]) continue;
     settled[cur] = 1;
+    expanded += 1;
     if (cur === goal) break;
     const cx = cur % MAP_W;
     const cz = (cur / MAP_W) | 0;
-    for (const [dx, dz] of NEIGHBOURS) {
-      const x = cx + dx;
-      const z = cz + dz;
+    for (let k = 0; k < 8; k++) {
+      const x = cx + NEXT_X[k];
+      const z = cz + NEXT_Z[k];
       if (x < 0 || z < 0 || x >= MAP_W || z >= MAP_H) continue;
       const n = z * MAP_W + x;
       if (settled[n]) continue;
       const t = terrainAt(x, z);
       if (t === T.WATER) continue;
-      let step = t === T.ROAD || t === T.BRIDGE || roads?.has(n) ? 0.6 : t === T.HILL ? 3 : 1;
-      if (blocked.has(n) && n !== goal) step += 12;
-      const next = cost[cur] + step * (dx && dz ? 1.414 : 1);
+      const step = t === T.ROAD || t === T.BRIDGE || roads?.has(n) ? 0.6 : t === T.HILL ? 3 : 1;
+      const next = curCost + (blocked.has(n) && n !== goal ? step + 12 : step) * (NEXT_X[k] && NEXT_Z[k] ? 1.414 : 1);
       if (next < cost[n]) {
         cost[n] = next;
         prev[n] = cur;
-        heapPush(heap, next + Math.hypot(gx - x, gz - z) * 0.6, n);
+        // Push (with the straight-line estimate) into the heap.
+        if (heapTop < HEAP_SIZE) {
+          const priority = next + Math.hypot(gx - x, gz - z) * 0.6;
+          let i = heapTop++;
+          heapCost[i] = priority;
+          heapNode[i] = n;
+          while (i > 0) {
+            const parent = (i - 1) >> 1;
+            if (heapCost[parent] <= heapCost[i]) break;
+            const c = heapCost[parent], nd = heapNode[parent];
+            heapCost[parent] = heapCost[i]; heapNode[parent] = heapNode[i];
+            heapCost[i] = c; heapNode[i] = nd;
+            i = parent;
+          }
+        }
       }
     }
   }
   const path = [[to[0], to[1]]];
-  if (prev[goal] < 0) return path; // unreachable: walk straight there
+  if (prev[goal] < 0) return straight;
   for (let n = prev[goal]; n >= 0 && n !== start; n = prev[n]) {
     path.unshift([(n % MAP_W) + 0.5, ((n / MAP_W) | 0) + 0.5]);
   }
@@ -551,7 +567,10 @@ export class Agents {
         if (d <= step) {
           v.pos = v.path.shift();
         } else {
-          v.pos = [v.pos[0] + (dx / d) * step, v.pos[1] + (dz / d) * step];
+          // Mutated in place: one throwaway array per villager per frame was
+          // steady garbage-collector work, and collectors pause the world.
+          v.pos[0] += (dx / d) * step;
+          v.pos[1] += (dz / d) * step;
           v.face = Math.atan2(dx, dz);
         }
         v.step += step * 9;
@@ -593,7 +612,8 @@ export class Agents {
       const d = Math.hypot(dx, dz);
       if (d > 0.05) {
         const step = Math.min(d, 0.5 * move);
-        a.pos = [a.pos[0] + (dx / d) * step, a.pos[1] + (dz / d) * step];
+        a.pos[0] += (dx / d) * step;
+        a.pos[1] += (dz / d) * step;
         a.face = Math.atan2(-dz, dx);
       }
       _quat.setFromAxisAngle(_up, a.face);

@@ -14,6 +14,73 @@ const hash = (x, z) => {
 let context = null;
 let contextCanvas = null;
 
+// The canopy view paints every one of the map's 12,544 tiles, and it used to
+// answer "is this near a woodlot?" by scanning every woodlot, for every tile.
+// The tiles are cached in an offscreen canvas and the woodlot/kiln influence in
+// a bitmap, both rebuilt only when something they depend on changes.
+const forestCache = { key: '', canvas: null };
+const maskCache = { wood: { key: '', mask: null }, kiln: { key: '', mask: null } };
+
+// A tile mask of everything within `r` of a building's centre, rebuilt only
+// when that set of buildings moves.
+function maskFor(kind, list, r) {
+  const key = list.map((b) => `${b.x},${b.z}`).join(';');
+  const slot = maskCache[kind];
+  if (slot.key !== key || !slot.mask) {
+    slot.key = key;
+    slot.mask = new Uint8Array(MAP_W * MAP_H);
+    for (const b of list) {
+      const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
+      const cx = b.x + d.w / 2;
+      const cz = b.z + d.h / 2;
+      for (let z = Math.max(0, Math.floor(cz - r)); z < Math.min(MAP_H, cz + r); z++) {
+        for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(MAP_W, cx + r); x++) {
+          if (Math.hypot(x + 0.5 - cx, z + 0.5 - cz) < r) slot.mask[z * MAP_W + x] = 1;
+        }
+      }
+    }
+  }
+  return slot.mask;
+}
+
+// Canopy cover for the whole map, painted once into an offscreen canvas.
+function forestLayer(state, width, height) {
+  const lots = state.buildings.filter((b) => b.type === 'woodlot' && b.progress >= 1);
+  const kilns = state.buildings.filter((b) => b.type === 'kiln' && b.progress >= 1);
+  const key = `${Math.round(state.forest)}|${isRainy(state.month)}|${width}x${height}|`
+    + `${lots.map((b) => `${b.x},${b.z}`).join(';')}|${kilns.map((b) => `${b.x},${b.z}`).join(';')}`;
+  if (forestCache.key === key) return forestCache.canvas;
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const g = off.getContext('2d');
+  if (!g) return null;
+  g.setTransform(width / MAP_W, 0, 0, height / MAP_H, 0, 0);
+  g.fillStyle = '#6a5f3d';
+  g.fillRect(0, 0, MAP_W, MAP_H);
+  const wood = maskFor('wood', lots, 6);
+  const kiln = maskFor('kiln', kilns, 5);
+  for (let z = 0; z < MAP_H; z++) {
+    for (let x = 0; x < MAP_W; x++) {
+      const outer = Math.min(0.35, Math.hypot(x - 29, z - 27) / 65);
+      const bank = Math.max(0, 0.22 - distToPolyline(x, z, RIVER) / 10);
+      const i = z * MAP_W + x;
+      const cover = Math.max(0, Math.min(1,
+        (state.forest / 100) * (0.72 + outer + bank)
+        + (wood[i] ? 0.3 : 0)
+        - (kiln[i] ? 0.18 : 0)));
+      const h = hash(x, z);
+      if (h < cover) {
+        g.fillStyle = `hsl(${92 + h * 28}, ${34 + h * 20}%, ${22 + h * 16}%)`;
+        g.fillRect(x + 0.1, z + 0.1, 0.95, 0.95);
+      }
+    }
+  }
+  forestCache.key = key;
+  forestCache.canvas = off;
+  return off;
+}
+
 export function drawMinimap(canvas, state, view, mode) {
   if (contextCanvas !== canvas) {
     contextCanvas = canvas;
@@ -31,27 +98,13 @@ export function drawMinimap(canvas, state, view, mode) {
 
   if (mode === 'forest') {
     // Spatially varying canopy: outer lands and riverbanks keep trees, clearing
-    // spreads from the centre, woodlots regrow locally and kilns thin nearby woods.
-    const woodlots = state.buildings.filter((b) => b.type === 'woodlot' && b.progress >= 1);
-    const kilns = state.buildings.filter((b) => b.type === 'kiln' && b.progress >= 1);
-    const near = (list, x, z, r) => list.some((b) => {
-      const d = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
-      return Math.hypot(x - (b.x + d.w / 2), z - (b.z + d.h / 2)) < r;
-    });
-    for (let z = 0; z < MAP_H; z++) {
-      for (let x = 0; x < MAP_W; x++) {
-        const outer = Math.min(0.35, Math.hypot(x - 29, z - 27) / 65);
-        const bank = Math.max(0, 0.22 - distToPolyline(x, z, RIVER) / 10);
-        const cover = Math.max(0, Math.min(1,
-          (state.forest / 100) * (0.72 + outer + bank)
-          + (near(woodlots, x, z, 6) ? 0.3 : 0)
-          - (near(kilns, x, z, 5) ? 0.18 : 0)));
-        const h = hash(x, z);
-        if (h < cover) {
-          g.fillStyle = `hsl(${92 + h * 28}, ${34 + h * 20}%, ${22 + h * 16}%)`;
-          g.fillRect(x + 0.1, z + 0.1, 0.95, 0.95);
-        }
-      }
+    // spreads from the centre, woodlots regrow locally and kilns thin nearby
+    // woods. Painted once into a canvas and blitted after that.
+    const layer = forestLayer(state, canvas.width, canvas.height);
+    if (layer) {
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.drawImage(layer, 0, 0);
+      g.setTransform(sx, 0, 0, sz, 0, 0);
     }
   } else {
     for (let i = 0; i < 240; i++) {
@@ -116,18 +169,21 @@ export function drawMinimap(canvas, state, view, mode) {
       g.stroke();
     }
     g.fillStyle = '#ff4a3a';
-    for (const h of state.buildings) {
-      if (!BUILDINGS[h.type].housing) continue;
-      const d = BUILDINGS[h.type];
+    // Gathered once instead of filtering the whole town for every house.
+    const homes = state.buildings.filter((b) => (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]).housing);
+    const taps = state.buildings.filter((b) => SERVICE_GROUPS.water.includes(b.type)
+      && b.progress >= 1 && !b.broken && COVERAGE[b.type]);
+    const share = Math.max(1, state.pop / Math.max(1, homes.filter((b) => b.progress >= 1).length));
+    for (const h of homes) {
+      if (h.progress < 1) continue;
+      const d = BUILDINGS[h.type] || MATERIAL_BUILDINGS[h.type];
       const x = h.x + d.w / 2, z = h.z + d.h / 2;
       let water = 0;
-      for (const b of state.buildings) {
-        if (!SERVICE_GROUPS.water.includes(b.type) || b.progress < 1 || b.broken || !COVERAGE[b.type]) continue;
+      for (const b of taps) {
         const bd = (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]);
         if (Math.hypot(x - (b.x + bd.w / 2), z - (b.z + bd.h / 2)) <= COVERAGE[b.type]) water += bd.water || 0;
       }
-      const homes = Math.max(1, state.buildings.filter((b) => b.progress >= 1 && (BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type]).housing).length);
-      if (water < state.pop / homes) g.fillRect(x - 0.4, z - 0.4, 0.8, 0.8);
+      if (water < share) g.fillRect(x - 0.4, z - 0.4, 0.8, 0.8);
     }
   }
 
