@@ -124,3 +124,31 @@ test('a save with duplicate ids and a broken chronicle still loads cleanly', () 
   assert.ok(loaded.log.every((e) => typeof e.text === 'string'));
   assert.ok(loaded.buildings.every((b) => b.id < loaded.nextId), 'nextId is past every id');
 });
+
+test('a save carrying a study this build no longer has loads and keeps running', () => {
+  // Renaming or removing a study used to leave the old key in the save. The
+  // month tick then dereferenced a study that no longer existed, threw inside
+  // the animation loop, and froze the game for good.
+  const s = sim.createGame('village');
+  const saved = JSON.parse(JSON.stringify(s));
+  saved.tech = ['thatch_craft', 'a_study_from_the_future'];
+  saved.research = { key: 'a_study_from_the_future', months: 1 };
+  const loaded = sim.loadGame(saved);
+  assert.deepEqual(loaded.tech, ['thatch_craft'], 'unknown studies are dropped');
+  assert.equal(loaded.research, null, 'an unknown study in progress is dropped');
+  for (let i = 0; i < 6; i++) assert.doesNotThrow(() => sim.advanceMonth(loaded));
+  // And one injected behind the loader's back cannot crash the tick either.
+  loaded.research = { key: 'still_not_a_study', months: 1 };
+  assert.doesNotThrow(() => sim.advanceMonth(loaded));
+  assert.equal(loaded.research, null);
+});
+
+test('studying alongside a study that is already unknown still reports sensibly', () => {
+  const s = sim.createGame('village');
+  s.money = 1e7;
+  s.tier = 3;
+  s.research = { key: 'vanished_study', months: 2 };
+  const status = sim.techStatus(s, 'brick_tech');
+  assert.equal(status.ok, false);
+  assert.match(status.reason, /Already researching/);
+});
