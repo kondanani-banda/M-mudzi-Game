@@ -691,7 +691,15 @@ export class World {
   }
 
   // Brings meshes in line with the simulation state.
-  sync(state) {
+  // Reconciles the scene with the state. `budget` caps how many milliseconds
+  // this call may spend building models and merging chunks: a saved village of
+  // two hundred buildings used to be assembled in one frame, which is a second
+  // and a half of frozen picture on a phone. Whatever is left over happens on
+  // the following frames, so the village fills in instead of hanging.
+  // Returns true while there is still work pending.
+  sync(state, { budget = 12 } = {}) {
+    const started = performance.now();
+    const spent = () => performance.now() - started;
     const rainy = isRainy(state.month);
     const roadKey = `${(state.roads?.length || 0)}|${(state.bridges?.length || 0)}`;
     if (rainy !== this.wet || roadKey !== this.roadKey) {
@@ -715,6 +723,7 @@ export class World {
     const seen = new Set();
     const added = [];
     let removed = 0;
+    let pending = 0;
     this.chimneys = [];
     for (const b of state.buildings) {
       seen.add(b.id);
@@ -722,12 +731,18 @@ export class World {
       // Construction progress only matters at quarter steps: rebuilding on every
       // tick of the bar would re-merge the chunk over and over.
       const key = `${b.type}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
-      if (!this.batch.has(b.id, key, b)) {
+      const known = this.batch.has(b.id, key, b);
+      if (!known && spent() > budget) {
+        // Out of time for this frame: the model follows on the next one.
+        pending += 1;
+        continue;
+      }
+      if (!known) {
         const group = createModel(b);
         this.batch.set(b.id, key, b, group, b.x + def.w / 2, b.z + def.h / 2);
         if (b.progress >= 1) added.push(b);
       }
-      if (b.type === 'field') this.syncCrop(b);
+      if (b.type === 'field' && spent() <= budget) this.syncCrop(b);
       if (b.progress >= 1) {
         const at = (x, y, z) => this.chimneys.push([b.x + def.w / 2 + x, y, b.z + def.h / 2 + z]);
         if (b.type === 'kiln' && !rainy) { at(-1.0, 2.0, -0.5); at(0.1, 2.0, -0.5); }
@@ -749,19 +764,27 @@ export class World {
       changed = true;
       removed += 1;
     }
-    if (changed || this.batch.dirty.size) this.batch.flush();
-    const forest = Math.round(state.forest / 4);
-    const layout = `${state.buildings.map((b) => b.id).join()}|${forest}`;
-    if (layout !== this.layoutKey) {
-      this.layoutKey = layout;
-      // A woodland that regrows, or plants freed by a demolition, needs the
-      // whole pass; a single new building only covers its own footprint.
-      const full = this.needFullVegetation || removed || forest !== this.forestKey;
-      this.forestKey = forest;
-      this.needFullVegetation = false;
-      if (full) this.placeVegetation(state);
-      else for (const b of added) this.coverFootprint(b);
+    // A couple of chunk merges are a comfortable frame; a fresh load has one
+    // per chunk, so a big village spreads over a handful of frames.
+    const merging = this.batch.flush(changed ? 4 : 2);
+    const busy = pending > 0 || merging;
+    if (!busy) {
+      // Layout bookkeeping and the full vegetation pass only make sense once
+      // every building is actually in the scene.
+      const forest = Math.round(state.forest / 4);
+      const layout = `${state.buildings.map((b) => b.id).join()}|${forest}`;
+      if (layout !== this.layoutKey) {
+        this.layoutKey = layout;
+        // A woodland that regrows, or plants freed by a demolition, needs the
+        // whole pass; a single new building only covers its own footprint.
+        const full = this.needFullVegetation || removed || forest !== this.forestKey;
+        this.forestKey = forest;
+        this.needFullVegetation = false;
+        if (full) this.placeVegetation(state);
+        else for (const b of added) this.coverFootprint(b);
+      }
     }
+    return busy;
   }
 
   syncBridges(state) {

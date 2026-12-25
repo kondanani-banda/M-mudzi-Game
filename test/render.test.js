@@ -237,3 +237,21 @@ test('field density thins the plants', () => {
   assert.equal(thin.userData.spots.length, thin.count);
   for (const m of [full, thin]) { m.geometry.dispose(); m.dispose(); }
 });
+
+test('a big load is merged a few chunks at a time', () => {
+  // A saved village is assembled over several frames instead of one long hang,
+  // so the merge has to be resumable.
+  const scene = new THREE.Scene();
+  const batch = new BuildingBatch(scene, 14, 11);
+  for (let i = 1; i <= 120; i++) {
+    const b = building(i, (i % 8) * 2, Math.floor(i / 8) * 2);
+    batch.set(b.id, 'k', b, fakeModel(b.id), b.x + 1, b.z + 1);
+  }
+  assert.ok(batch.dirty.size > 4, 'the fixture should touch many chunks');
+  const before = batch.dirty.size;
+  assert.equal(batch.flush(2), true, 'two chunks at a time must report leftovers');
+  assert.equal(batch.dirty.size, before - 2);
+  while (batch.flush(2));
+  assert.equal(batch.dirty.size, 0);
+  assert.equal(scene.children.length, batch.chunks.size);
+});

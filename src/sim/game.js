@@ -1318,7 +1318,10 @@ export function techStatus(state, key) {
   const t = TECH[key];
   if (!t) return { ok: false, reason: 'Unknown field of study' };
   if (hasTech(state, key)) return { ok: false, reason: 'Already researched' };
-  if (state.research) return { ok: false, reason: `Already researching ${TECH[state.research.key].name}` };
+  if (state.research) {
+    const busy = TECH[state.research.key]?.name ?? 'another study';
+    return { ok: false, reason: `Already researching ${busy}` };
+  }
   if (t.era > state.tier) return { ok: false, reason: `Unlocks at tier ${t.era}` };
   const blocked = (t.needs || []).find((need) => !countDone(state, need));
   if (blocked) return { ok: false, reason: `Requires a ${BUILDINGS[blocked].name}` };
@@ -1342,10 +1345,16 @@ export function startResearch(state, key) {
 function researchProgress(state) {
   if (!state.research) return;
   const r = state.research;
+  const t = TECH[r.key];
+  // A save from before a study was renamed carries a key that no longer
+  // exists. It used to be completed blindly and throw while logging.
+  if (!t) {
+    state.research = null;
+    return;
+  }
   r.months -= 1;
   if (r.months <= 0) {
     state.tech.push(r.key);
-    const t = TECH[r.key];
     log(state, `Research complete: ${t.name} — ${t.desc}`, 'good', 'tech');
     state.research = null;
     refresh(state);
@@ -1398,8 +1407,13 @@ export function migrate(data) {
   out.monumentAge = Number(data.monumentAge) || 0;
   out.wonderVictory = Boolean(data.wonderVictory);
   out.campaign = data.campaign === null || data.campaign === undefined ? null : Number(data.campaign);
-  out.tech = Array.isArray(data.tech) ? data.tech : [];
-  out.research = data.research && typeof data.research === 'object' ? data.research : null;
+  // Only studies this build knows about survive a load; anything else would be
+  // dereferenced as if it still existed.
+  out.tech = Array.isArray(data.tech) ? [...new Set(data.tech.filter((k) => TECH[k]))] : [];
+  const study = data.research && typeof data.research === 'object' ? data.research : null;
+  out.research = study && TECH[study.key] && Number.isFinite(study.months)
+    ? { key: study.key, months: Math.max(1, Math.round(study.months)) }
+    : null;
   for (const b of out.buildings) {
     if (b.type === 'field') {
       b.soil ??= base.soil;
@@ -1527,6 +1541,14 @@ export function loadGame(data) {
   out.hunger = clamp(out.hunger, 0, 1);
   out.soil = clamp(out.soil, 15, 100);
   out.forest = clamp(out.forest, 0, 100);
+  // Only studies this build still knows survive the load. An unknown key used
+  // to be completed blindly in the month tick, which threw while logging and
+  // (before the frame guard) froze the whole game.
+  out.tech = Array.isArray(data.tech) ? [...new Set(data.tech.filter((k) => TECH[k]))] : [];
+  const study = data.research && typeof data.research === 'object' ? data.research : null;
+  out.research = study && TECH[study.key] && Number.isFinite(study.months)
+    ? { key: study.key, months: Math.max(1, Math.round(study.months)) }
+    : null;
 
   const saved = Array.isArray(data.buildings) ? data.buildings : [];
   out.buildings = saved

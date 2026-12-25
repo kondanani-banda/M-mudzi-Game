@@ -169,9 +169,18 @@ export class BuildingBatch {
   }
 
   // Re-merges the chunks touched since the last flush.
-  flush() {
-    for (const key of this.dirty) this.rebuild(key);
-    this.dirty.clear();
+  // Merges dirty chunks. `max` lets the caller bound how long one frame spends
+  // here; whatever is left stays dirty for the next call. Returns true when
+  // work remains.
+  flush(max = Infinity) {
+    if (max <= 0) return this.dirty.size > 0;
+    for (const key of this.dirty) {
+      this.dirty.delete(key);
+      this.rebuild(key);
+      max -= 1;
+      if (max <= 0) break;
+    }
+    return this.dirty.size > 0;
   }
 
   rebuild(key) {

@@ -162,14 +162,30 @@ function begin(next, slot = ui.slot) {
 // game while dragging a row of buildings, so it is a request that the next
 // frame fulfils once, however many things changed.
 let worldDirty = false;
+let worldBusy = false;
+// Counted so one broken system costs frames, never the whole loop.
+let loopErrors = 0;
 function refreshWorld() {
   worldDirty = true;
 }
-function syncWorld() {
-  if (!worldDirty) return;
+// Returns the milliseconds spent, for the frame report.
+function syncWorld(budget) {
+  if (!worldDirty && !worldBusy) return 0;
+  const t = performance.now();
   worldDirty = false;
-  world.sync(state);
-  agents.sync(state);
+  try {
+    // A village that is still filling in gets a smaller slice when the device
+    // is already struggling.
+    worldBusy = world.sync(state, { budget });
+    agents.sync(state);
+  } catch (err) {
+    // Retrying a broken model every frame would turn one bad building into an
+    // endless stream of errors; the frame guard turns it into a stalled scene.
+    worldBusy = false;
+    loopErrors += 1;
+    console.error('world sync failed:', err);
+  }
+  return performance.now() - t;
 }
 
 // Lock the camera while a placement/erase tool is active so a drag edits the
@@ -589,16 +605,47 @@ let sinceMap = 1;
 let sinceBadge = 0;
 let cpuMs = 0;
 let peakMs = 0;
+let peakTag = '';
+const parts = { sync: 0, sim: 0, agents: 0, hud: 0, map: 0 };
+// The slowest frame since the badge last updated, and which part of it was to
+// blame. If none of our own sections is big, the time went to the GPU (or to a
+// garbage collection), which is exactly what the next bug report needs.
+function noteFrame(ms, tags) {
+  if (ms <= peakMs) return;
+  peakMs = ms;
+  let tag = 'gpu';
+  let best = 8;
+  for (const k of Object.keys(tags)) if (tags[k] > best) { best = tags[k]; tag = k; }
+  peakTag = tag;
+}
+// A thrown error inside a requestAnimationFrame callback is fatal: the next
+// frame is never requested and the picture freezes until the page is reloaded.
+// Every frame therefore runs inside a guard, so a bug in one system costs one
+// frame instead of the whole game.
 function frame(now) {
+  try {
+    step(now);
+  } catch (err) {
+    last = now;
+    loopErrors += 1;
+    if (loopErrors <= 3) console.error(`frame ${loopErrors} failed:`, err);
+  }
+  requestAnimationFrame(frame);
+}
+
+function step(now) {
   // The governor sees the real frame time; the simulation gets a clamped one so
   // a long stall cannot teleport everybody across the map.
   const raw = (now - last) / 1000;
   const dt = Math.min(0.1, raw);
   last = now;
   time += dt;
-  peakMs = Math.max(peakMs, raw * 1000);
   const t0 = performance.now();
-  syncWorld();
+  parts.sim = 0;
+  parts.agents = 0;
+  parts.hud = 0;
+  parts.map = 0;
+  parts.sync = syncWorld(raw > 0.05 || governor.fps < 40 ? 4 : 10);
   const speed = started && hud.$('#modal').hidden ? ui.speed : 0;
   ui.monthProgress += (dt * speed) / MONTH_SECONDS;
   if (ui.monthProgress >= 1) {
@@ -606,7 +653,9 @@ function frame(now) {
     const tier = state.tier;
     const year = state.year;
     const achievements = state.achievements.length;
+    const simStart = performance.now();
     sim.advanceMonth(state);
+    parts.sim = performance.now() - simStart;
     refreshWorld();
     save(true);
     if (state.won && !state.victoryShown) { state.victoryShown = true; sound.cue('star'); hud.showVictory(state); }
@@ -618,7 +667,9 @@ function frame(now) {
   // Before the first choice the village idles gently behind the menu.
   const lively = started ? (ui.speed === 0 ? 0 : 1 + (ui.speed - 1) * 0.35) : 0.6;
   const mud = isRainy(state.month) ? TRANSPORT[state.transport].mud : 1;
+  const agentsStart = performance.now();
   agents.update(dt, lively, mud);
+  parts.agents = performance.now() - agentsStart;
   world.animate(dt, time, state);
   governor.sample(raw);
   sinceBadge += dt;
@@ -628,8 +679,10 @@ function frame(now) {
     badge.textContent = `${Math.round(governor.fps)} fps · ${governor.tier}${pinned ? '*' : ''}`
       + ` · ${used.calls} draws · ${Math.round(used.triangles / 1000)}k tris`
       + ` · cpu ${cpuMs < 10 ? cpuMs.toFixed(1) : Math.round(cpuMs)}ms`
-      + ` · worst ${Math.round(peakMs)}ms`;
+      + ` · worst ${Math.round(peakMs)}ms (${peakTag || 'gpu'})`
+      + (loopErrors ? ` · ⚠ ${loopErrors} err` : '');
     peakMs = 0;
+    peakTag = '';
   }
   // Panels are redrawn on a budget: when frames are long, redrawing the HUD or
   // the minimap only makes them longer, so a struggling device gets them less
@@ -641,12 +694,16 @@ function frame(now) {
   sinceMap += dt;
   const mapDue = sinceMap > (strained ? 1.4 : 0.6);
   if (mapDue) sinceMap = 0;
+  const hudStart = performance.now();
   if (hudDue || ui.placing) draw(hudDue);
+  parts.hud = performance.now() - hudStart;
+  const mapStart = performance.now();
   if (mapDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
+  parts.map = performance.now() - mapStart;
   // Our own script time, smoothed. If this is small while frames are long, the
   // time is going to the GPU, not to JavaScript.
   cpuMs += (performance.now() - t0 - cpuMs) * 0.1;
-  requestAnimationFrame(frame);
+  noteFrame(raw * 1000, parts);
 }
 
 refreshWorld();
