@@ -607,6 +607,7 @@ let time = 0;
 let sinceHud = 1;
 let sinceMap = 1;
 let sinceBadge = 0;
+let saveSoon = false;
 let cpuMs = 0;
 let peakMs = 0;
 let peakTag = '';
@@ -661,7 +662,9 @@ function step(now) {
     sim.advanceMonth(state);
     parts.sim = performance.now() - simStart;
     refreshWorld();
-    save(true);
+    // The save is a synchronous write to storage; doing it here made every
+    // month tick a double spike. It happens at the end of the next frame.
+    saveSoon = true;
     if (state.won && !state.victoryShown) { state.victoryShown = true; sound.cue('star'); hud.showVictory(state); }
     else if (state.tier > tier) { sound.cue('star'); hud.showGoals(state); }
     else if (state.achievements.length > achievements) sound.cue('star');
@@ -706,6 +709,10 @@ function step(now) {
   parts.map = performance.now() - mapStart;
   // Our own script time, smoothed. If this is small while frames are long, the
   // time is going to the GPU, not to JavaScript.
+  if (saveSoon && !document.hidden) {
+    saveSoon = false;
+    save(true);
+  }
   cpuMs += (performance.now() - t0 - cpuMs) * 0.1;
   noteFrame(raw * 1000, parts);
 }

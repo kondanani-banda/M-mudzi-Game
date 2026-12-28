@@ -33,6 +33,17 @@ export const QUALITY = {
 
 export const qualityOf = (tier) => QUALITY[TIERS.includes(tier) ? tier : 'high'];
 
+// How much scenery a zoom level can afford. Pulled right back, the whole map is
+// in frame and every instance still costs vertices while covering a few pixels;
+// the small stuff (grass tufts, field crops) is not even visible at that height.
+// The thresholds are camera distance from the point being looked at.
+export function zoomFactor(distance) {
+  if (!Number.isFinite(distance)) return 1;
+  if (distance > 64) return 0.35;
+  if (distance > 46) return 0.6;
+  return 1;
+}
+
 // Phones and tablets: a coarse pointer on a small screen, or a mobile user agent.
 export function isMobile(env = {}) {
   if (typeof env.mobile === 'boolean') return env.mobile;
