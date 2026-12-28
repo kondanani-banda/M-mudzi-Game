@@ -8,7 +8,7 @@ import {
 import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
 import { BuildingBatch } from './batch.js';
 import { createModel, cropMesh } from './models.js';
-import { QUALITY } from './perf.js';
+import { QUALITY, zoomFactor } from './perf.js';
 import { cameraTouches } from '../ui/touch.js';
 
 const smooth = (a, b, v) => {
@@ -122,6 +122,9 @@ export class World {
     this.rainDrops = quality.rain;
     this.terrainScale = quality.terrain ?? 1;
     this.vegScale = quality.vegetation ?? 1;
+    this.vegTier = quality.vegetation ?? 1;
+    this.zoomDetail = 1;
+    this.rainDrops = quality.rain ?? 900;
     this.treeRound = quality.treeRound ?? 1;
     this.cropDensity = quality.crops ?? 1;
     this.shadowHz = quality.shadowHz ?? 60;
@@ -228,6 +231,27 @@ export class World {
     this.camera.position.copy(this.controls.target).add(offset);
   }
 
+  // How much scenery the current zoom can afford: zoomed right out the whole
+  // map is in frame, so the grass, the crops and most of the trees cost
+  // vertices to draw a few pixels each. Cheap property changes only — nothing
+  // is rebuilt, so this can run whenever the camera moves.
+  applyZoomDetail(force = false) {
+    if (!this.rain) return;
+    const detail = zoomFactor(this.camera.position.distanceTo(this.controls.target));
+    if (!force && detail === this.zoomDetail) return;
+    this.zoomDetail = detail;
+    for (const { list, mesh, kind } of this.vegetation) {
+      if (kind === 'tuft') {
+        mesh.visible = detail > 0.5;
+        continue;
+      }
+      this.thinVegetation(list, mesh, this.vegTier * detail);
+    }
+    for (const crop of this.crops.values()) crop.visible = detail > 0.5;
+    const drops = Math.max(80, Math.round(this.rainDrops * detail));
+    this.rain.geometry.setDrawRange(0, drops * 2);
+  }
+
   // Fits the sun's shadow camera to the current tier around the view centre.
   applyShadowBox() {
     if (!this.sun?.shadow) return;
@@ -284,8 +308,11 @@ export class World {
       this.sun.shadow.map = null;
     }
     if (q.vegetation !== previous?.vegetation) {
+      this.vegTier = q.vegetation;
       for (const { list, mesh } of this.vegetation) this.thinVegetation(list, mesh, q.vegetation);
     }
+    this.rainDrops = q.rain ?? this.rainDrops;
+    this.applyZoomDetail(true);
     if (q.crops !== undefined && q.crops !== this.cropDensity) {
       // Fields are rebuilt at the new plant density on the next sync.
       this.cropDensity = q.crops;
@@ -923,6 +950,7 @@ export class World {
     this.camera.position.z += cz - t.z;
     t.set(cx, 0, cz);
     this.controls.update();
+    this.applyZoomDetail();
     // The sun's shadow box follows the view, so only what the player is looking
     // at is rendered into the depth map.
     if (Math.abs(cx - this.sunAt[0]) > 4 || Math.abs(cz - this.sunAt[1]) > 4) {

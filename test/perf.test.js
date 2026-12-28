@@ -2,7 +2,7 @@
 // raise quality again, and never leave its tier table.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PerfGovernor, QUALITY, TIERS, detectTier, isMobile, qualityOf } from '../src/render/perf.js';
+import { PerfGovernor, QUALITY, TIERS, detectTier, isMobile, qualityOf, zoomFactor } from '../src/render/perf.js';
 
 const feed = (governor, ms, frames) => {
   for (let i = 0; i < frames; i++) governor.sample(ms / 1000);
@@ -116,4 +116,15 @@ test('the reported fps tracks the frame time', () => {
   const governor = new PerfGovernor({ tier: 'high' });
   feed(governor, 1000 / 30, 300);
   assert.ok(Math.abs(governor.fps - 30) < 3, `fps ${governor.fps} should be near 30`);
+});
+
+test('zooming out buys back scenery', () => {
+  // At the far end of the camera the whole map is in frame, so the same
+  // instance costs vertices to draw a couple of pixels.
+  assert.equal(zoomFactor(20), 1, 'close in, draw everything');
+  assert.equal(zoomFactor(46), 1);
+  assert.equal(zoomFactor(52), 0.6);
+  assert.equal(zoomFactor(85), 0.35);
+  assert.ok(zoomFactor(70) < zoomFactor(50), 'further out may never mean more scenery');
+  assert.equal(zoomFactor(NaN), 1, 'a nonsense distance falls back to full detail');
 });
