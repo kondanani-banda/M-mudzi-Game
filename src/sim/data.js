@@ -134,6 +134,12 @@ export const BUILDINGS = {
     desc: 'Keeps teenagers learning close to home.' },
   hospital: { cat: 'services', name: 'District Hospital', w: 6, h: 5, cost: 14000000, bricks: 45000, time: 4, workers: 60, upkeep: 350000, health: 6000, tier: 3,
     desc: 'Full district health services.' },
+  garden: { cat: 'services', name: 'Market Flowerbed', w: 2, h: 2, cost: 65000, time: 1, happy: 10, tier: 1,
+    desc: 'Bright marigolds, stone edging and a timber bench. Boosts nearby home happiness.' },
+  plaza: { cat: 'services', name: 'Baobab Shade Plaza', w: 3, h: 3, cost: 160000, time: 1, happy: 16, tier: 1,
+    desc: 'A cool gathering ring beneath a giant baobab tree. Boosts nearby home happiness.' },
+  pitch: { cat: 'services', name: 'Village Football Pitch', w: 5, h: 4, cost: 280000, time: 1, happy: 24, tier: 1,
+    desc: 'A dirt pitch with wooden goalposts where the whole village cheers on weekends.' },
   monument: { cat: 'services', name: 'Boma Heritage Tower', w: 5, h: 5, cost: 24000000, bricks: 60000, time: 6,
     workers: 40, upkeep: 250000, unique: true, tier: 3,
     desc: 'A landmark tower for the whole district. Hold it standing for 12 months for a Heritage Victory; +20 happiness and +15% levy income.' },
@@ -172,6 +178,7 @@ export const COVERAGE = {
   school: 17, brickschool: 20, secondary: 24,
   police: 16, hall: 14,
   stalls: 12, market: 20,
+  garden: 9, plaza: 13, pitch: 18,
 };
 
 export const SERVICE_GROUPS = {

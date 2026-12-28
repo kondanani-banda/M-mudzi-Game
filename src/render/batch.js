@@ -30,9 +30,9 @@ class SignPool {
     return pool;
   }
 
-  add(id, material, geometry, x, y, z) {
+  add(id, material, geometry, x, y, z, ry = 0) {
     const pool = this.poolFor(material, geometry);
-    pool.members.push({ id, x, y, z });
+    pool.members.push({ id, x, y, z, ry });
     this.grow(pool);
   }
 
@@ -71,8 +71,13 @@ class SignPool {
       this.scene.add(mesh);
     }
     const matrix = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const scale = new THREE.Vector3(1, 1, 1);
     pool.members.forEach((m, i) => {
-      matrix.makeTranslation(m.x, m.y, m.z);
+      quat.setFromAxisAngle(up, m.ry || 0);
+      matrix.compose(pos.set(m.x, m.y, m.z), quat, scale);
       pool.mesh.setMatrixAt(i, matrix);
     });
     pool.mesh.count = needed;
@@ -137,10 +142,20 @@ export class BuildingBatch {
       if (child.material === MATERIAL) geometry = child.geometry;
       else signs.push(child);
     }
-    // Bake the placement into the geometry once: chunk merges then only copy
-    // buffers instead of cloning and transforming every building again.
-    if (geometry) geometry.applyMatrix4(new THREE.Matrix4().makeTranslation(cx, 0, cz));
-    for (const s of signs) this.signs.add(id, s.material, s.geometry, cx + s.position.x, s.position.y, cz + s.position.z);
+    // Bake the rotation and placement into the geometry once: chunk merges then
+    // only copy buffers instead of cloning and transforming every building again.
+    const ry = ((b.rot || 0) & 3) * (Math.PI / 2);
+    if (geometry) {
+      if (ry) geometry.applyMatrix4(new THREE.Matrix4().makeRotationY(ry));
+      geometry.applyMatrix4(new THREE.Matrix4().makeTranslation(cx, 0, cz));
+    }
+    const cos = Math.cos(ry);
+    const sin = Math.sin(ry);
+    for (const s of signs) {
+      const rx = s.position.x * cos + s.position.z * sin;
+      const rz = -s.position.x * sin + s.position.z * cos;
+      this.signs.add(id, s.material, s.geometry, cx + rx, s.position.y, cz + rz, ry + (s.rotation?.y || 0));
+    }
     this.buildings.set(id, { key, chunk, geometry, signs: signs.map((s) => s.material) });
     let entry = this.chunks.get(chunk);
     if (!entry) {

@@ -13,6 +13,49 @@ const FIRST = ['Chikondi', 'Thokozani', 'Mphatso', 'Tadala', 'Kondwani', 'Yamika
 const LAST = ['Banda', 'Phiri', 'Mwale', 'Chirwa', 'Nyirenda', 'Kalua', 'Gondwe', 'Tembo', 'Mvula', 'Kamanga', 'Zulu', 'Moyo'];
 const CLOTH = ['#c0392b', '#2e6fb5', '#e3a21f', '#2f8a4c', '#8e3f8a', '#d96a2b', '#1f8a8a', '#e8dfc8', '#31456e'];
 
+const fpOf = (b) => {
+  const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+  if (!d) return { w: 2, h: 2, name: b.type };
+  const swap = (b.rot || 0) & 1;
+  return { w: swap ? d.h : d.w, h: swap ? d.w : d.h, name: d.name };
+};
+
+// Every workplace in the village maps to concrete jobs, tasks, and delivery errands.
+const WORK_ROLES = {
+  field: { job: 'Farmer', tasks: ['Planting & weeding rows', 'Tending crops', 'Bagging harvest produce'], errand: 'storage' },
+  woodlot: { job: 'Forester', tasks: ['Cutting building poles', 'Planting tree seedlings', 'Stacking firewood'], errand: 'build' },
+  crib: { job: 'Grain keeper', tasks: ['Drying maize cobs', 'Checking grain stock', 'Sealing storage crib'], errand: 'market' },
+  silo: { job: 'Silo operator', tasks: ['Weighing grain bags', 'Checking silo hatches', 'Sorting maize lots'], errand: 'market' },
+  kraal: { job: 'Herder', tasks: ['Tending cattle & goats', 'Feeding livestock', 'Checking kraal fence'], errand: 'market' },
+  fishery: { job: 'Fisher', tasks: ['Mending fishing nets', 'Smoking chambo catch', 'Packing fish baskets'], errand: 'market' },
+  chigayo: { job: 'Miller', tasks: ['Milling maize flour', 'Weighing flour sacks', 'Tending the mill engine'], errand: 'market' },
+  stalls: { job: 'Market vendor', tasks: ['Selling fresh produce', 'Arranging stall baskets', 'Trading grain & fish'], errand: 'storage' },
+  market: { job: 'Market trader', tasks: ['Trading produce', 'Negotiating bulk sales', 'Restocking market table'], errand: 'storage' },
+  golosale: { job: 'Shopkeeper', tasks: ['Stocking grocery shelves', 'Serving customers', 'Counting daily sales'], errand: 'market' },
+  tailor: { job: 'Tailor', tasks: ['Sewing chitenje clothes', 'Mending garments', 'Measuring cloth orders'], errand: 'market' },
+  bikeshop: { job: 'Bike mechanic', tasks: ['Patching bicycle tyres', 'Oiling kabaza chains', 'Tightening spokes'], errand: 'market' },
+  depot: { job: 'Depot clerk', tasks: ['Issuing fertiliser bags', 'Checking farm supplies', 'Logging input orders'], errand: 'field' },
+  mobilemoney: { job: 'Mobile money agent', tasks: ['Processing transfers', 'Counting cash float', 'Serving account holders'], errand: 'market' },
+  auction: { job: 'Auction clerk', tasks: ['Grading export bales', 'Weighing tobacco lots', 'Preparing dispatch notes'], errand: 'storage' },
+  kiln: { job: 'Brick maker', tasks: ['Moulding clay bricks', 'Stacking the brick kiln', 'Loading fired bricks'], errand: 'build' },
+  cementworks: { job: 'Cement worker', tasks: ['Mixing lime & clinker', 'Bagging cement', 'Checking kiln heat'], errand: 'build' },
+  workshop: { job: 'Metalworker', tasks: ['Cutting iron sheets', 'Fitting roof trusses', 'Sharpening tools'], errand: 'build' },
+  solargrid: { job: 'Solar technician', tasks: ['Cleaning solar panels', 'Checking inverter lines', 'Testing power feeders'], errand: 'water' },
+  factory: { job: 'Factory worker', tasks: ['Running processing line', 'Packing export crates', 'Checking machinery'], errand: 'storage' },
+  clinic: { job: 'Nurse', tasks: ['Treating patients', 'Sorting clinic medicines', 'Running health checks'], errand: 'water' },
+  hospital: { job: 'Health worker', tasks: ['Caring for patients', 'Checking ward supplies', 'Supporting clinic care'], errand: 'water' },
+  school: { job: 'Teacher', tasks: ['Teaching morning lessons', 'Marking exercise books', 'Guiding school pupils'], errand: 'market' },
+  brickschool: { job: 'Teacher', tasks: ['Teaching class', 'Preparing lesson notes', 'Helping pupils read'], errand: 'market' },
+  secondary: { job: 'Teacher', tasks: ['Teaching science & maths', 'Supervising study hall', 'Grading exams'], errand: 'market' },
+  police: { job: 'Police officer', tasks: ['On village patrol', 'Keeping order at market', 'Logging safety reports'], errand: 'market' },
+  hall: { job: 'Community clerk', tasks: ['Organising village meeting', 'Updating noticeboard', 'Filing local records'], errand: 'market' },
+  garden: { job: 'Groundskeeper', tasks: ['Watering flowerbeds', 'Trimming garden hedges', 'Sweeping pathways'], errand: 'water' },
+  plaza: { job: 'Caretaker', tasks: ['Sweeping the shade plaza', 'Tending benches & trees', 'Tidying gathering space'], errand: 'water' },
+  pitch: { job: 'Groundskeeper', tasks: ['Marking pitch lines', 'Clearing field grass', 'Mending goal nets'], errand: 'water' },
+  monument: { job: 'Heritage keeper', tasks: ['Maintaining the tower', 'Greeting town visitors', 'Keeping grounds tidy'], errand: 'market' },
+  townblock: { job: 'Shopkeeper', tasks: ['Running shopfront', 'Serving town shoppers', 'Balancing daily ledger'], errand: 'market' },
+};
+
 // A full day lasts this many seconds at normal speed.
 export const DAY_SECONDS = 48;
 
@@ -369,16 +412,99 @@ export class Agents {
 
   // A spot just outside a building's front, or inside it for open areas.
   spot(b) {
-    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
-    const open = ['field', 'stalls', 'woodlot', 'kraal', 'market'].includes(b.type);
-    if (open) return [b.x + 0.6 + Math.random() * (d.w - 1.2), b.z + 0.6 + Math.random() * (d.h - 1.2)];
-    return [b.x + 0.3 + Math.random() * (d.w - 0.6), b.z + d.h + 0.1 + Math.random() * 0.6];
+    const d = fpOf(b);
+    const open = ['field', 'stalls', 'woodlot', 'kraal', 'market', 'garden', 'plaza', 'pitch'].includes(b.type);
+    if (open) return [b.x + 0.6 + Math.random() * Math.max(0.4, d.w - 1.2), b.z + 0.6 + Math.random() * Math.max(0.4, d.h - 1.2)];
+    return [b.x + 0.3 + Math.random() * Math.max(0.4, d.w - 0.6), b.z + d.h + 0.1 + Math.random() * 0.6];
+  }
+
+  // Assigns every single villager a concrete occupation and active workplace.
+  assignJobs(state) {
+    const ready = state.buildings.filter((b) => b.progress >= 1 && !b.broken);
+    const sites = state.buildings.filter((b) => b.progress < 1);
+    const workplaces = ready.filter((b) => WORK_ROLES[b.type] && b.type !== 'townblock');
+    const townShops = ready.filter((b) => b.type === 'townblock');
+    const schools = this.places.school || [];
+    const fallbackPlaces = [
+      ...this.places.field,
+      ...this.places.market,
+      ...this.places.water,
+      ...sites,
+    ];
+
+    // Build a balanced pool so every standing workplace gets workers before duplicates pile up.
+    const slots = [];
+    for (const b of workplaces) slots.push({ kind: 'work', b });
+    for (const b of sites) {
+      slots.push({ kind: 'build', b });
+      slots.push({ kind: 'build', b });
+    }
+    for (const b of workplaces) {
+      const extra = ['field', 'market', 'stalls', 'factory', 'kiln', 'chigayo', 'kraal', 'fishery', 'auction'].includes(b.type) ? 3 : 1;
+      for (let k = 0; k < extra; k++) slots.push({ kind: 'work', b });
+    }
+    for (const b of townShops) slots.push({ kind: 'work', b });
+    if (!slots.length) {
+      for (const b of this.places.water || []) slots.push({ kind: 'water', b });
+    }
+
+    let adults = 0;
+    let kids = 0;
+    const counts = {};
+    this.villagers.forEach((v) => {
+      if (v.child) {
+        const school = schools.length ? schools[kids % schools.length] : null;
+        kids += 1;
+        v.workplace = school || this.places.water[0] || this.places.field[0] || v.home;
+        v.job = school ? 'Pupil' : 'Young helper';
+        v.workplaceName = school ? fpOf(school).name : 'Family compound';
+        v.workTasks = school
+          ? ['Attending lessons', 'Studying at school', 'Reading with classmates']
+          : ['Fetching clean water', 'Tending chickens & goats', 'Helping at the garden'];
+        v.errandKind = 'water';
+      } else {
+        const slot = slots.length ? slots[adults % slots.length] : null;
+        adults += 1;
+        if (slot?.kind === 'build') {
+          v.workplace = slot.b;
+          v.job = 'Builder';
+          v.workplaceName = `${fpOf(slot.b).name} (site)`;
+          v.workTasks = ['Laying bricks at site', 'Carrying poles & mortar', 'Raising timber frame'];
+          v.errandKind = 'storage';
+        } else if (slot?.kind === 'work') {
+          const role = WORK_ROLES[slot.b.type];
+          v.workplace = slot.b;
+          v.job = role.job;
+          v.workplaceName = fpOf(slot.b).name;
+          v.workTasks = role.tasks;
+          v.errandKind = role.errand;
+        } else if (slot?.kind === 'water') {
+          v.workplace = slot.b;
+          v.job = 'Water carrier';
+          v.workplaceName = fpOf(slot.b).name;
+          v.workTasks = ['Hauling clean water', 'Filling jerrycans', 'Delivering water to homes'];
+          v.errandKind = 'market';
+        } else {
+          const fb = fallbackPlaces.length ? fallbackPlaces[adults % fallbackPlaces.length] : v.home;
+          v.workplace = fb;
+          v.job = 'Smallholder farmer';
+          v.workplaceName = fb ? fpOf(fb).name : 'Village fields';
+          v.workTasks = ['Preparing garden beds', 'Hauling supplies', 'Working odd jobs (ganyu)'];
+          v.errandKind = 'market';
+        }
+      }
+      if (!v.activity || v.activity === 'At home' || v.activity === 'Moving to a new compound') {
+        v.activity = v.workTasks?.[0] || 'Working at compound';
+      }
+      counts[v.job] = (counts[v.job] || 0) + 1;
+    });
+    this.jobCounts = counts;
   }
 
   // Reconciles the crowd with the town. Three separate keys so placing a
   // building does not rebuild traffic, and growth does not rebuild the paths.
   sync(state) {
-    const layout = state.buildings.map((b) => `${b.id}${b.progress >= 1 ? '!' : ''}${b.broken ? 'x' : ''}`).join();
+    const layout = state.buildings.map((b) => `${b.id}:${b.rot || 0}${b.progress >= 1 ? '!' : ''}${b.broken ? 'x' : ''}`).join();
     const fleet = `${state.transport}|${state.plough}|${state.tier}`;
     const pop = Math.round(state.pop / 25);
     const h = state.herd || { cattle: 10, goats: 24, chickens: 50 };
@@ -401,12 +527,14 @@ export class Agents {
         water: of('borehole', 'well', 'solarpump', 'kiosk').filter((b) => !b.broken),
         field: of('field', 'kraal', 'woodlot'),
         market: of('stalls', 'market', 'golosale', 'tailor', 'bikeshop', 'chigayo', 'depot'),
+        storage: of('crib', 'silo', 'auction', 'depot'),
+        build: state.buildings.filter((b) => b.progress < 1),
         school: of('school', 'brickschool', 'secondary'),
       };
       const blocked = new Set();
       for (const b of state.buildings) {
-        if (['field', 'stalls', 'woodlot', 'market'].includes(b.type)) continue;
-        const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+        if (['field', 'stalls', 'woodlot', 'market', 'garden', 'plaza', 'pitch'].includes(b.type)) continue;
+        const d = fpOf(b);
         for (let z = b.z; z < b.z + d.h; z++) for (let x = b.x; x < b.x + d.w; x++) blocked.add(z * MAP_W + x);
       }
       this.blocked = blocked;
@@ -428,8 +556,10 @@ export class Agents {
       if (v.home && homeIds.has(v.home.id)) return;
       v.home = homes.length ? homes[i % homes.length] : null;
       v.path = [];
-      v.activity = 'Looking for a place to stay';
+      v.activity = 'Moving to a new compound';
     });
+
+    if (layoutChanged || popChanged) this.assignJobs(state);
   }
 
   makeFleet(state) {
@@ -444,7 +574,7 @@ export class Agents {
       const mesh = vehicle(kind);
       this.group.add(mesh);
       const speed = { bicycle: 1.5, motorbike: 3, matola: 3.2, truck: 2.4, oxcart: 0.6 }[kind];
-      return { mesh, road: i % 2, t: ((i * 0.37) % 1), dir: i % 3 ? 1 : -1, speed };
+      return { mesh, kind, road: i % 2, t: ((i * 0.37) % 1), dir: i % 3 ? 1 : -1, speed };
     });
   }
 
@@ -505,28 +635,69 @@ export class Agents {
     this.villagers.push(this.people.add(variant, v));
   }
 
-  // Daily schedule: water at dawn, fields or school, market, then home.
+  // Daily work schedule: every villager holds a real job or business and stays active all day.
   plan(v, i) {
     if (!this.places) return;
     const h = this.hour;
-    const pick = (list) => list[Math.floor(Math.random() * list.length)];
-    let kind = 'home';
-    let activity = 'Resting at home';
-    if (h >= 5 && h < 8) {
-      if (i % 2 === 0) [kind, activity] = ['water', 'Fetching water'];
-      else activity = 'Preparing breakfast';
-    } else if (h >= 8 && h < 14) {
-      if (v.child) [kind, activity] = ['school', 'Learning and playing at school'];
-      else if (i % 3 === 0) [kind, activity] = ['market', 'Trading at the market'];
-      else if (i % 7 === 0) [kind, activity] = ['water', 'Fetching water'];
-      else [kind, activity] = ['field', 'Tending the fields'];
+    const pick = (list) => (list && list.length ? list[Math.floor(Math.random() * list.length)] : null);
+    const workPlace = v.workplace || pick(this.places.field) || pick(this.places.market) || v.home;
+    const workTasks = v.workTasks?.length ? v.workTasks : ['Working at compound'];
+    const pickTask = () => workTasks[(Math.floor(this.clock * 0.2) + i) % workTasks.length];
+
+    let place = workPlace;
+    let activity = pickTask();
+
+    if (h >= 20.5 || h < 5) {
+      place = v.home;
+      activity = 'Resting after work';
+    } else if (h >= 5 && h < 6.5) {
+      if (i % 3 === 0) {
+        place = pick(this.places.water) || workPlace;
+        activity = 'Fetching water before work';
+      } else {
+        place = workPlace;
+        activity = v.child ? 'Heading to morning lessons' : `Opening up (${v.job || 'work'})`;
+      }
+    } else if (h >= 18.5 && h < 20.5) {
+      if (i % 2 === 0) {
+        place = workPlace;
+        activity = v.child ? 'Finishing afternoon chores' : 'Closing up for the day';
+      } else {
+        place = v.home;
+        activity = 'Heading home from work';
+      }
     } else if (h >= 14 && h < 18.5) {
-      if (v.child) [kind, activity] = ['school', 'Playing football'];
-      else if (i % 2) [kind, activity] = ['market', 'Shopping and visiting'];
-      else [kind, activity] = ['water', 'Fetching water'];
+      // Afternoon shift: ~30% run real business deliveries/restocking errands.
+      if (v.child) {
+        if (i % 2 === 0) {
+          place = pick(this.places.water) || workPlace;
+          activity = 'Fetching water for family';
+        } else {
+          place = pick(this.places.market) || pick(this.places.field) || workPlace;
+          activity = 'Helping at the family business';
+        }
+      } else if ((i + Math.floor(h)) % 4 === 0) {
+        const errandKey = v.errandKind || 'market';
+        const errandPlace = pick(this.places[errandKey]) || pick(this.places.market) || workPlace;
+        place = errandPlace;
+        activity = errandKey === 'storage' ? 'Delivering goods to storage'
+          : errandKey === 'build' ? 'Delivering materials to site'
+            : errandKey === 'water' ? 'Collecting water for work'
+              : errandKey === 'field' ? 'Bringing supplies to fields'
+                : 'Trading & restocking at market';
+      } else {
+        place = workPlace;
+        activity = pickTask();
+      }
+    } else {
+      // Core daytime work shift (06:30–14:00): everyone works their assigned job.
+      place = workPlace;
+      activity = pickTask();
     }
-    let place = kind === 'home' ? v.home : pick(this.places[kind] || []);
-    if (!place) [place, activity] = [v.home, kind === 'school' ? 'At home (no school yet)' : 'Helping at home'];
+
+    if (!place) {
+      place = v.home || pick(this.places.market) || pick(this.places.field);
+    }
     v.activity = activity;
     const to = place ? this.spot(place) : [24 + Math.random() * 12, 24 + Math.random() * 10];
     v.path = findPath(this.blocked, v.pos, to, this.roads);
@@ -551,12 +722,15 @@ export class Agents {
       const hidden = night && !v.path.length;
       if (!v.path.length) {
         v.wait -= move;
-        if (v.wait <= 0 && planned < 2) {
+        if (v.wait <= 0 && planned < 3) {
           planned += 1;
           this.plan(v, i);
-          v.wait = 2 + Math.random() * 6;
-        } else if (v.child && /football|school/.test(v.activity)) {
-          v.path = [[v.pos[0] + (Math.random() - 0.5) * 1.6, v.pos[1] + Math.random() * 0.8 - 0.3]];
+          v.wait = night ? (4 + Math.random() * 6) : (2.2 + Math.random() * 4.5);
+        } else if (!night && v.workplace && Math.random() < move * 0.45) {
+          // Keep workers visibly bustling around their workplace yard once on site.
+          const wd = fpOf(v.workplace);
+          const near = Math.hypot(v.pos[0] - (v.workplace.x + wd.w / 2), v.pos[1] - (v.workplace.z + wd.h / 2)) < Math.max(wd.w, wd.h) + 2.2;
+          if (near) v.path = [this.spot(v.workplace)];
         }
       } else {
         const [tx, tz] = v.path[0];
@@ -624,5 +798,33 @@ export class Agents {
         entry.mesh.instanceMatrix.needsUpdate = true;
       }
     }
+  }
+
+  // Returns a live world position & heading for the street-level Ride Along camera.
+  getFollowTarget(index = 0) {
+    const vehicles = this.traffic.filter((t) => t?.mesh);
+    const walkers = this.villagers.filter((v) => v?.pos && v.path?.length);
+    const pool = [...vehicles.map((t) => ({ type: 'vehicle', ref: t })), ...walkers.slice(0, 8).map((v) => ({ type: 'villager', ref: v }))];
+    if (!pool.length) return null;
+    const pick = pool[((index % pool.length) + pool.length) % pool.length];
+    if (pick.type === 'vehicle') {
+      const t = pick.ref;
+      const line = ROADS[t.road];
+      const { lengths, total } = ROAD_METRICS[t.road];
+      let left = t.t * total;
+      let s = 0;
+      while (left > lengths[s] && s < lengths.length - 1) left -= lengths[s++];
+      const [ax, az] = line[s];
+      const [bx, bz] = line[s + 1];
+      const len = Math.max(0.01, lengths[s]);
+      const fx = ((bx - ax) / len) * t.dir;
+      const fz = ((bz - az) / len) * t.dir;
+      const label = { matola: 'Matola minibus', truck: 'Market truck', motorbike: 'Motorbike', bicycle: 'Kabaza bike', oxcart: 'Ox-cart' }[t.kind] || 'Vehicle';
+      return { x: t.mesh.position.x, y: 0.7, z: t.mesh.position.z, fx, fz, label, count: pool.length, dist: t.kind === 'oxcart' ? 8.5 : 9 };
+    }
+    const v = pick.ref;
+    const fx = Math.sin(v.face);
+    const fz = Math.cos(v.face);
+    return { x: v.pos[0], y: 0.65, z: v.pos[1], fx, fz, label: v.name || 'Villager', count: pool.length, dist: 8 };
   }
 }

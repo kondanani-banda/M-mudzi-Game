@@ -83,7 +83,7 @@ export function canBuildRoad(state, type, x, z) {
   if (base === T.HILL) return { ok: false, reason: 'Too steep and rocky' };
   if (base === T.ROAD || base === T.BRIDGE) return { ok: false, reason: 'The main road is already here' };
   if (state.buildings.some((b) => {
-    const d = buildingDef(b.type);
+    const d = footprint(b.type, b.rot);
     return x >= b.x && x < b.x + d.w && z >= b.z && z < b.z + d.h;
   })) return { ok: false, reason: 'Space already occupied' };
   const isLink = (i, j) => inMap(i, j) && (terrainAt(i, j) === T.ROAD || terrainAt(i, j) === T.BRIDGE
@@ -137,16 +137,24 @@ export const placementCheck = (state, type, x, z) => ROAD_DEFS[type]
 export const placementCost = (state, type) => ROAD_DEFS[type]
   ? (state.money >= ROAD_DEFS[type].cost ? { ok: true } : { ok: false, reason: 'Not enough kwacha' })
   : affordability(state, type);
-export const place = (state, type, x, z) => ROAD_DEFS[type]
-  ? buildRoad(state, type, x, z) : build(state, type, x, z);
+export const place = (state, type, x, z, rot = 0) => ROAD_DEFS[type]
+  ? buildRoad(state, type, x, z) : build(state, type, x, z, rot);
 
 // ---------------------------------------------------------------- Buildings
 
-export function canPlace(state, type, x, z) {
+// Effective tile footprint after quarter-turn rotations (0, 1, 2, 3).
+export const footprint = (type, rot = 0) => {
+  const def = buildingDef(type);
+  if (!def) return { w: 1, h: 1 };
+  return ((rot || 0) & 1) ? { w: def.h, h: def.w } : { w: def.w, h: def.h };
+};
+
+export function canPlace(state, type, x, z, ignoreId = null, rot = 0) {
   const def = buildingDef(type);
   if (!def) return { ok: false, reason: 'Unknown building' };
-  for (let j = z; j < z + def.h; j++) {
-    for (let i = x; i < x + def.w; i++) {
+  const fp = footprint(type, rot);
+  for (let j = z; j < z + fp.h; j++) {
+    for (let i = x; i < x + fp.w; i++) {
       if (!inMap(i, j)) return { ok: false, reason: 'Outside the village boundary' };
       const t = roadAt(state, i, j);
       if (t !== T.GRASS) {
@@ -155,14 +163,15 @@ export function canPlace(state, type, x, z) {
     }
   }
   const hit = state.buildings.some((b) => {
-    const d = buildingDef(b.type);
-    return x < b.x + d.w && x + def.w > b.x && z < b.z + d.h && z + def.h > b.z;
+    if (ignoreId !== null && b.id === ignoreId) return false;
+    const d = footprint(b.type, b.rot);
+    return x < b.x + d.w && x + fp.w > b.x && z < b.z + d.h && z + fp.h > b.z;
   });
   if (hit) return { ok: false, reason: 'Space already occupied' };
-  if (def.unique && state.buildings.some((b) => b.type === type)) {
+  if (def.unique && state.buildings.some((b) => b.type === type && b.id !== ignoreId)) {
     return { ok: false, reason: `Only one ${def.name} may be built` };
   }
-  if (def.nearWater && !touchesWater(x, z, def.w, def.h)) return { ok: false, reason: 'Must be beside the river' };
+  if (def.nearWater && !touchesWater(x, z, fp.w, fp.h)) return { ok: false, reason: 'Must be beside the river' };
   return { ok: true };
 }
 
@@ -209,17 +218,46 @@ function addBuilding(state, type, x, z, extra = {}) {
   return b;
 }
 
-export function build(state, type, x, z) {
+export function build(state, type, x, z, rot = 0) {
   const money = affordability(state, type);
   if (!money.ok) return money;
-  const place = canPlace(state, type, x, z);
+  const r = (rot || 0) & 3;
+  const place = canPlace(state, type, x, z, null, r);
   if (!place.ok) return place;
   const def = buildingDef(type);
   state.money -= type === 'hut' && hasTech(state, 'thatch_craft') ? Math.round(def.cost * 0.8) : def.cost;
   state.bricks -= (def.bricks && hasTech(state, 'brick_tech')) ? Math.round(def.bricks * 0.85) : def.bricks || 0;
   for (const [k, amount] of Object.entries(materialNeed(state, type))) state.materials[k] -= amount;
-  const b = addBuilding(state, type, x, z, { progress: 0 });
+  const b = addBuilding(state, type, x, z, { progress: 0, rot: r });
   log(state, `Construction started: ${def.name}`, 'info', 'build');
+  refresh(state);
+  return { ok: true, building: b };
+}
+
+// Relocates an existing building cleanly without demolishing or losing progress/staff.
+export function relocateBuilding(state, id, x, z, rot = null) {
+  const b = state.buildings.find((v) => v.id === id);
+  if (!b) return { ok: false, reason: 'Nothing to move' };
+  const nextRot = rot === null ? ((b.rot || 0) & 3) : ((rot || 0) & 3);
+  const check = canPlace(state, b.type, x, z, b.id, nextRot);
+  if (!check.ok) return check;
+  b.x = x;
+  b.z = z;
+  b.rot = nextRot;
+  const def = buildingDef(b.type);
+  log(state, `Moved: ${def ? def.name : 'building'}`, 'info', 'build');
+  refresh(state);
+  return { ok: true, building: b };
+}
+
+// Rotates a placed building 90 degrees clockwise when its rotated footprint fits.
+export function rotateBuilding(state, id) {
+  const b = state.buildings.find((v) => v.id === id);
+  if (!b) return { ok: false, reason: 'Nothing to rotate' };
+  const nextRot = ((b.rot || 0) + 1) & 3;
+  const check = canPlace(state, b.type, b.x, b.z, b.id, nextRot);
+  if (!check.ok) return { ok: false, reason: 'No room to rotate here' };
+  b.rot = nextRot;
   refresh(state);
   return { ok: true, building: b };
 }
@@ -271,6 +309,25 @@ export function upgradeBuilding(state, id) {
   log(state, `Upgrading to ${BUILDINGS[info.to].name}`, 'info', 'build');
   refresh(state);
   return { ok: true, building: b };
+}
+
+// Upgrades every eligible residential compound that can currently be afforded.
+export function upgradeAllReadyHomes(state) {
+  let count = 0;
+  const upgraded = [];
+  for (const b of [...state.buildings]) {
+    if (b.type !== 'hut' && b.type !== 'brickhouse') continue;
+    const st = homeStatus(state, b);
+    if (!st?.upgradeReady || !st.upgrade) continue;
+    const res = upgradeBuilding(state, b.id);
+    if (res.ok) {
+      count += 1;
+      upgraded.push(b);
+    }
+  }
+  return count
+    ? { ok: true, count, upgraded }
+    : { ok: false, reason: 'No eligible homes ready & affordable to upgrade' };
 }
 
 export const countDone = (state, type) => state.buildings.filter((b) => b.type === type && b.progress >= 1).length;
@@ -488,9 +545,9 @@ export function coverageAt(state, x, z, group) {
   let supply = 0;
   for (const b of done(state)) {
     if (!types.includes(b.type) || b.broken) continue;
-    const d = buildingDef(b.type), r = COVERAGE[b.type];
+    const d = buildingDef(b.type), fp = footprint(b.type, b.rot), r = COVERAGE[b.type];
     if (!r || (d.needsPower && !state.power)) continue;
-    const dist = Math.hypot(x - (b.x + d.w / 2), z - (b.z + d.h / 2));
+    const dist = Math.hypot(x - (b.x + fp.w / 2), z - (b.z + fp.h / 2));
     if (dist > r) continue;
     const falloff = 1 - 0.5 * (dist / r);
     const cap = d.water ? d.water * (b.type === 'well' && lateDry ? 0.4 : 1)
@@ -500,12 +557,84 @@ export function coverageAt(state, x, z, group) {
   return supply / perHome;
 }
 
+// Per-home coverage, road proximity, and in-place upgrade readiness for map bubbles & lenses.
+export function homeStatus(state, b) {
+  const d = buildingDef(b.type);
+  if (!d?.housing || b.progress < 1) return null;
+  const fp = footprint(b.type, b.rot);
+  const cx = b.x + fp.w / 2;
+  const cz = b.z + fp.h / 2;
+  const water = coverageAt(state, cx, cz, 'water');
+  const sanitation = coverageAt(state, cx, cz, 'sanitation');
+  const health = coverageAt(state, cx, cz, 'health');
+  const security = coverageAt(state, cx, cz, 'security');
+  const education = coverageAt(state, cx, cz, 'education');
+  // Road access: within 6 tiles of a main road, feeder road, or bridge tile.
+  let road = false;
+  const minX = Math.max(0, Math.floor(cx - 6));
+  const maxX = Math.min(MAP_W - 1, Math.ceil(cx + 6));
+  const minZ = Math.max(0, Math.floor(cz - 6));
+  const maxZ = Math.min(MAP_H - 1, Math.ceil(cz + 6));
+  for (let z = minZ; z <= maxZ && !road; z += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      const t = terrainAt(x, z);
+      if (t === T.ROAD || t === T.BRIDGE) { road = true; break; }
+    }
+  }
+  if (!road && state.roads?.length) {
+    for (const [rx, rz] of state.roads) {
+      if (Math.hypot(rx + 0.5 - cx, rz + 0.5 - cz) <= 6) { road = true; break; }
+    }
+  }
+  if (!road && state.bridges?.length) {
+    for (const [bx, bz] of state.bridges) {
+      if (Math.hypot(bx + 0.5 - cx, bz + 0.5 - cz) <= 6) { road = true; break; }
+    }
+  }
+  const scores = [
+    Math.min(1, water),
+    Math.min(1, sanitation),
+    Math.min(1, health),
+    Math.min(1, security),
+    Math.min(1, education),
+    road ? 1 : 0.25,
+  ];
+  let parkBonus = 0;
+  for (const p of done(state)) {
+    const pd = buildingDef(p.type);
+    const pfp = footprint(p.type, p.rot);
+    const pr = COVERAGE[p.type];
+    if (!pd?.happy || !pr) continue;
+    if (Math.hypot(cx - (p.x + pfp.w / 2), cz - (p.z + pfp.h / 2)) <= pr) {
+      parkBonus += pd.happy;
+    }
+  }
+  const happiness = clamp(Math.round((scores.reduce((a, v) => a + v, 0) / scores.length) * 100) + Math.min(28, parkBonus));
+  let issue = null;
+  if (water < 0.65) issue = 'water';
+  else if (sanitation < 0.55) issue = 'sanitation';
+  else if (health < 0.45 && state.pop >= 250) issue = 'health';
+  else if (!road) issue = 'road';
+  const up = upgradeCost(state, b);
+  const upgradeReady = Boolean(
+    up
+    && up.tier <= state.tier
+    && water >= 0.6
+    && sanitation >= 0.45
+    && (b.type === 'hut' || health >= 0.4)
+  );
+  return {
+    water, sanitation, health, security, education, road, happiness, issue,
+    upgradeReady, upgrade: up,
+  };
+}
+
 function localCoverage(state, group) {
   const homes = done(state).filter((b) => buildingDef(b.type).housing);
   if (!homes.length) return 0;
   let served = 0;
   for (const h of homes) {
-    const d = buildingDef(h.type);
+    const d = footprint(h.type, h.rot);
     served += Math.min(1, coverageAt(state, h.x + d.w / 2, h.z + d.h / 2, group));
   }
   return served / homes.length;
@@ -515,10 +644,10 @@ function localCoverage(state, group) {
 // Map pins point at the exact compound that needs attention, not just a generic alert.
 function computePins(state) {
   const pins = [];
-  const add = (b, kind, text) => pins.push({
-    x: Math.round(b.x + buildingDef(b.type).w / 2),
-    z: Math.round(b.z + buildingDef(b.type).h / 2), kind, text,
-  });
+  const add = (b, kind, text) => {
+    const fp = footprint(b.type, b.rot);
+    pins.push({ x: Math.round(b.x + fp.w / 2), z: Math.round(b.z + fp.h / 2), kind, text });
+  };
   for (const b of state.buildings) {
     if (b.broken) add(b, 'repair', 'Broken — needs repair');
     else if (b.progress < 1) add(b, 'build', 'Under construction');
@@ -644,6 +773,27 @@ export function sell(state, good, kg) {
   log(state, `Sold ${fmt(sale)} kg of ${GOODS[good].name} for MK ${fmt(income)}`, 'good', 'money');
   refresh(state);
   return { ok: true, income };
+}
+
+// Fulfills a live trader mini-order with a percentage bonus on top of market price.
+export function completeTradeOrder(state, order) {
+  if (!order || !GOODS[order.good] || !(amount(order.kg) > 0)) {
+    return { ok: false, reason: 'Invalid trader order' };
+  }
+  const qty = amount(order.kg);
+  const inStore = Math.floor(state.stock[order.good] ?? 0);
+  if (inStore < qty) {
+    return { ok: false, reason: `Need ${fmt(qty)} kg of ${GOODS[order.good].name}` };
+  }
+  const res = sell(state, order.good, qty);
+  if (!res.ok) return res;
+  const bonusRate = Number.isFinite(order.bonus) ? order.bonus : 0.25;
+  const bonus = Math.round(res.income * bonusRate);
+  state.money += bonus;
+  const total = res.income + bonus;
+  log(state, `Trader order filled: ${fmt(qty)} kg ${GOODS[order.good].name} for MK ${fmt(total)} (+${Math.round(bonusRate * 100)}% bonus)`, 'good', 'money');
+  refresh(state);
+  return { ok: true, income: total, bonus };
 }
 
 export function maizeBuyPrice(state) {
@@ -1378,7 +1528,7 @@ function baseState(seed) {
     materials: { poles: 60, cement: 12, iron: 6 }, specialists: {}, civic: {}, pins: [],
     monumentAge: 0, wonderVictory: false, campaign: null,
     tech: [], research: null,
-    history: [], showAnnualReport: true, achievements: [], victoryShown: false,
+    history: [], showAnnualReport: false, achievements: [], victoryShown: false,
     difficulty: 'normal', relaxed: false, droughtRisk: 0.2, floodRisk: 0.15, outlook: 'Good rains expected',
     policies: { levy: 0, extension: false, grainBank: false, insurance: false },
   };
@@ -1415,6 +1565,7 @@ export function migrate(data) {
     ? { key: study.key, months: Math.max(1, Math.round(study.months)) }
     : null;
   for (const b of out.buildings) {
+    b.rot = Number.isFinite(b.rot) ? (Math.round(b.rot) & 3) : 0;
     if (b.type === 'field') {
       b.soil ??= base.soil;
       b.lastCrop ??= null;

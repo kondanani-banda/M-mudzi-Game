@@ -5,6 +5,7 @@ import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isR
 import {
   HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
 } from '../sim/map.js';
+import { coverageAt, footprint, homeStatus } from '../sim/game.js';
 import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
 import { BuildingBatch } from './batch.js';
 import { createModel, cropMesh } from './models.js';
@@ -153,8 +154,19 @@ export class World {
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.5, 500);
     this.controls = new MapControls(this.camera, this.renderer.domElement);
     Object.assign(this.controls, {
-      enableDamping: true, minDistance: 8, maxDistance: 85, minPolarAngle: 0.25, maxPolarAngle: 1.17,
+      enableDamping: true, dampingFactor: 0.085,
+      minDistance: 8, maxDistance: 85, minPolarAngle: 0.25, maxPolarAngle: 1.17,
       screenSpacePanning: false, zoomToCursor: true,
+    });
+    this.focusGoal = null;
+    this.rotateGoal = 0;
+    this.showcaseOrbit = false;
+    this.followActive = false;
+    this.controls.addEventListener('start', () => {
+      this.focusGoal = null;
+      this.rotateGoal = 0;
+      this.showcaseOrbit = false;
+      this.followActive = false;
     });
     // On a phone, one finger pans the village and two fingers pinch-zoom or
     // twist-rotate. Desktop keeps its usual left-orbit / right-pan mapping.
@@ -186,10 +198,14 @@ export class World {
     this.makeMountains();
     this.makeVegetation();
     this.makeBridge();
-    this.coverRing = new THREE.Mesh(new THREE.RingGeometry(0.982, 1, 64),
-      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }));
+    this.coverRing = new THREE.Mesh(new THREE.RingGeometry(0.965, 1, 64),
+      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }));
     this.coverRing.rotation.x = -Math.PI / 2;
     this.coverRing.visible = false;
+    this.coverFill = new THREE.Mesh(new THREE.CircleGeometry(0.965, 48),
+      new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
+    this.coverFill.rotation.x = -Math.PI / 2;
+    this.coverFill.visible = false;
     this.ghostCover = false;
     this.pinGroup = new THREE.Group();
     this.pinKey = '';
@@ -197,10 +213,56 @@ export class World {
     this.pinMats = Object.fromEntries(Object.entries({
       repair: '#ff4a3a', build: '#52e06a', water: '#4aa3e0', food: '#f0c53a', farm: '#e0574a',
     }).map(([k, color]) => [k, new THREE.MeshBasicMaterial({ color })]));
-    this.scene.add(this.coverRing, this.pinGroup);
+    this.scene.add(this.coverFill, this.coverRing, this.pinGroup);
+    this.pouring = false;
+    this.lanternSpots = [];
+    this.lanterns = [];
+    this.bursts = [];
+    this.popRings = [];
+    this.lens = null;
+    this.lensKey = '';
+    this.lensGroup = new THREE.Group();
+    this.lensGroup.visible = false;
+    this.lensRingGeo = new THREE.RingGeometry(0.955, 1, 48);
+    this.lensDiscGeo = new THREE.CircleGeometry(0.955, 40);
+    this.lensPadGeo = new THREE.PlaneGeometry(1, 1);
+    this.lensRingGeo.rotateX(-Math.PI / 2);
+    this.lensDiscGeo.rotateX(-Math.PI / 2);
+    this.lensPadGeo.rotateX(-Math.PI / 2);
+    this.lensMats = {
+      good: new THREE.MeshBasicMaterial({ color: '#30d158', transparent: true, opacity: 0.56, depthWrite: false }),
+      mid: new THREE.MeshBasicMaterial({ color: '#ffd60a', transparent: true, opacity: 0.54, depthWrite: false }),
+      bad: new THREE.MeshBasicMaterial({ color: '#ff453a', transparent: true, opacity: 0.6, depthWrite: false }),
+      water: new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide }),
+      waterEdge: new THREE.MeshBasicMaterial({ color: '#4aa3e0', transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide }),
+      sanitation: new THREE.MeshBasicMaterial({ color: '#a8d14a', transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide }),
+      sanitationEdge: new THREE.MeshBasicMaterial({ color: '#a8d14a', transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide }),
+      health: new THREE.MeshBasicMaterial({ color: '#ff5e57', transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide }),
+      healthEdge: new THREE.MeshBasicMaterial({ color: '#ff5e57', transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide }),
+      security: new THREE.MeshBasicMaterial({ color: '#ffd60a', transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide }),
+      securityEdge: new THREE.MeshBasicMaterial({ color: '#ffd60a', transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide }),
+      happiness: new THREE.MeshBasicMaterial({ color: '#32d74b', transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
+      happinessEdge: new THREE.MeshBasicMaterial({ color: '#32d74b', transparent: true, opacity: 0.52, depthWrite: false, side: THREE.DoubleSide }),
+    };
+    this.scene.add(this.lensGroup);
     this.makeRain();
     this.makeGhost();
     this.makeSmoke();
+    this.makeLanterns();
+    this.makeBursts();
+    this.makePopRings();
+    this.makeClouds();
+    this.makeDust();
+    this.makeStreetlamps();
+    this.makeWelcomeSign();
+    this.makeBunting();
+    this.makeCanoes();
+    this.makeBirds();
+    this.makeFireflies();
+    this.makeNightSky();
+    this.lightningFlash = 0;
+    this.lightningNow = false;
+    this.nextLightning = 12;
     this.resize();
   }
 
@@ -211,6 +273,8 @@ export class World {
   }
 
   resetCamera() {
+    this.focusGoal = null;
+    this.rotateGoal = 0;
     const narrow = this.container.clientWidth < this.container.clientHeight;
     const dist = narrow ? 52 : 37;
     const pitch = 0.5;
@@ -220,14 +284,78 @@ export class World {
   }
 
   focus(x, z) {
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    this.controls.target.set(x, 0, z);
-    this.camera.position.copy(this.controls.target).add(offset);
+    this.focusGoal = {
+      x: Math.max(2, Math.min(MAP_W - 2, x)),
+      z: Math.max(2, Math.min(MAP_H - 2, z)),
+    };
   }
 
   rotate(angle) {
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+    this.rotateGoal += angle;
+  }
+
+  setOrbit(on) {
+    this.showcaseOrbit = Boolean(on);
+    if (this.showcaseOrbit) this.followActive = false;
+  }
+
+  setFollow(on) {
+    this.followActive = Boolean(on);
+    if (this.followActive) {
+      this.showcaseOrbit = false;
+      this.focusGoal = null;
+      this.rotateGoal = 0;
+    }
+  }
+
+  // Captures the live 3D canvas as a stamped PNG postcard download.
+  capturePostcard({ name = 'M’mudzi', year = 1, monthLabel = '', pop = 0 } = {}) {
+    try {
+      this.renderer.render(this.scene, this.camera);
+      const src = this.renderer.domElement;
+      const w = src.width || 1280;
+      const h = src.height || 720;
+      const out = document.createElement('canvas');
+      out.width = w;
+      out.height = h;
+      const ctx = out.getContext('2d');
+      ctx.drawImage(src, 0, 0, w, h);
+      const barH = Math.max(54, Math.round(h * 0.088));
+      const grad = ctx.createLinearGradient(0, h - barH * 1.9, 0, h);
+      grad.addColorStop(0, 'rgba(12, 18, 24, 0)');
+      grad.addColorStop(1, 'rgba(12, 18, 24, 0.72)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, h - barH * 1.9, w, barH * 1.9);
+      const pad = Math.round(barH * 0.42);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.font = `700 ${Math.round(barH * 0.38)}px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif`;
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(name || 'M’mudzi', pad, h - Math.round(barH * 0.42));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.font = `500 ${Math.round(barH * 0.22)}px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif`;
+      ctx.fillText(`Year ${year}${monthLabel ? ` · ${monthLabel}` : ''} · ${Math.round(pop).toLocaleString('en-US')} residents`, pad, h - Math.round(barH * 0.14));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+      ctx.fillText('M’mudzi · Malawi', w - pad, h - Math.round(barH * 0.18));
+      const url = out.toDataURL('image/png');
+      const a = document.createElement('a');
+      const slug = String(name || 'mmudzi').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'mmudzi';
+      a.href = url;
+      a.download = `${slug}-postcard.png`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  zoom(dir) {
+    const offset = (this.zoomVec ??= new THREE.Vector3()).copy(this.camera.position).sub(this.controls.target);
+    const len = offset.length();
+    const next = Math.max(this.controls.minDistance, Math.min(this.controls.maxDistance, len * (dir > 0 ? 0.8 : 1.25)));
+    offset.multiplyScalar(next / Math.max(0.01, len));
     this.camera.position.copy(this.controls.target).add(offset);
   }
 
@@ -652,6 +780,7 @@ export class World {
     const map = new THREE.CanvasTexture(c);
     // Each sprite is its own draw call and a transparent quad, so the number is
     // a quality setting rather than a constant sixty.
+    this.smokeMap = map;
     for (let i = 0; i < this.smokeCap; i++) {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, color: '#cfcac4', transparent: true, depthWrite: false }));
       s.visible = false;
@@ -661,9 +790,577 @@ export class World {
     this.chimneys = [];
   }
 
+  // Soft additive warm pools around key village spots that brighten at dusk and night.
+  makeLanterns() {
+    const map = this.smokeMap;
+    for (let i = 0; i < 18; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({
+        map, color: '#ffb85c', transparent: true, opacity: 0, depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }));
+      s.visible = false;
+      this.scene.add(s);
+      this.lanterns.push(s);
+    }
+  }
+
+  // Pooled dust/sparkle puff sprites triggered when buildings are placed or completed.
+  makeBursts() {
+    const map = this.smokeMap;
+    for (let i = 0; i < 20; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({
+        map, color: '#f0dfc0', transparent: true, opacity: 0, depthWrite: false,
+      }));
+      s.visible = false;
+      this.scene.add(s);
+      this.bursts.push({ sprite: s, age: 1, life: 0.75, vx: 0, vy: 0, vz: 0 });
+    }
+  }
+
+  // Soft low-poly drifting cloud puffs across the horizon sky.
+  makeClouds() {
+    this.clouds = [];
+    this.cloudMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff', transparent: true, opacity: 0.42, depthWrite: false, fog: false,
+    });
+    const puffGeo = new THREE.SphereGeometry(1, 10, 7);
+    reseed(707);
+    for (let i = 0; i < 10; i++) {
+      const g = new THREE.Group();
+      const puffs = 3 + Math.floor(rnd() * 3);
+      for (let p = 0; p < puffs; p++) {
+        const m = new THREE.Mesh(puffGeo, this.cloudMat);
+        const s = 2.6 + rnd() * 2.4;
+        m.scale.set(s * 1.45, s * 0.42, s);
+        m.position.set((p - puffs / 2) * 3.1, (rnd() - 0.5) * 0.6, (rnd() - 0.5) * 1.8);
+        g.add(m);
+      }
+      const speed = 0.65 + rnd() * 0.55;
+      g.position.set(-40 + rnd() * 140, 23 + rnd() * 8, -32 + rnd() * 68);
+      this.scene.add(g);
+      this.clouds.push({ group: g, speed });
+    }
+  }
+
+  // Subtle warm terracotta dust wisps drifting along dirt roads in the dry season.
+  makeDust() {
+    this.dust = [];
+    const map = this.smokeMap;
+    reseed(808);
+    for (let i = 0; i < 16; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({
+        map, color: '#dcb88a', transparent: true, opacity: 0, depthWrite: false,
+      }));
+      const road = ROADS[i % ROADS.length];
+      const idx = Math.floor(rnd() * (road.length - 1));
+      const [ax, az] = road[idx];
+      const [bx, bz] = road[idx + 1];
+      const t = rnd();
+      const x = ax + (bx - ax) * t + (rnd() - 0.5) * 1.8;
+      const z = az + (bz - az) * t + (rnd() - 0.5) * 1.8;
+      s.position.set(x, 0.35, z);
+      s.visible = false;
+      this.scene.add(s);
+      this.dust.push({ sprite: s, baseX: x, baseZ: z, phase: rnd() * 6.28, speed: 0.25 + rnd() * 0.25 });
+    }
+  }
+
+  // Automatic solar streetlamps lining the main roads once the road is paved.
+  makeStreetlamps() {
+    this.lampGroup = new THREE.Group();
+    this.lampGroup.visible = false;
+    this.lampHalos = [];
+    const poleGeo = new THREE.CylinderGeometry(0.035, 0.055, 2.2, 6);
+    const armGeo = new THREE.BoxGeometry(0.45, 0.05, 0.06);
+    const capGeo = new THREE.BoxGeometry(0.32, 0.04, 0.24);
+    const bulbGeo = new THREE.SphereGeometry(0.09, 6, 5);
+    const poleMat = new THREE.MeshLambertMaterial({ color: '#454a50' });
+    const panelMat = new THREE.MeshBasicMaterial({ color: '#243a56' });
+    this.lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffe4a8' });
+    const map = this.smokeMap;
+    for (const line of ROADS) {
+      let side = 1;
+      for (let i = 0; i < line.length - 1; i++) {
+        const [ax, az] = line[i];
+        const [bx, bz] = line[i + 1];
+        const len = Math.hypot(bx - ax, bz - az);
+        const nx = -(bz - az) / len;
+        const nz = (bx - ax) / len;
+        for (let t = 3; t < len - 1; t += 6.5) {
+          const x = ax + ((bx - ax) * t) / len;
+          const z = az + ((bz - az) * t) / len;
+          if (x < 1 || x > MAP_W - 1 || z < 1 || z > MAP_H - 1) continue;
+          if (riverDist(x, z) < RIVER_HALF_WIDTH + 1.4) continue;
+          const lx = x + nx * 1.45 * side;
+          const lz = z + nz * 1.45 * side;
+          const y = heightAt(lx, lz);
+          const g = new THREE.Group();
+          g.position.set(lx, y, lz);
+          g.rotation.y = Math.atan2(-(bx - ax), bz - az) + (side > 0 ? Math.PI : 0);
+          const pole = new THREE.Mesh(poleGeo, poleMat);
+          pole.position.y = 1.1;
+          const arm = new THREE.Mesh(armGeo, poleMat);
+          arm.position.set(0, 2.15, 0.18);
+          const cap = new THREE.Mesh(capGeo, panelMat);
+          cap.position.set(0, 2.26, 0.04);
+          cap.rotation.x = 0.25;
+          const bulb = new THREE.Mesh(bulbGeo, this.lampBulbMat);
+          bulb.position.set(0, 2.08, 0.36);
+          g.add(pole, arm, cap, bulb);
+          this.lampGroup.add(g);
+          const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+            map, color: '#ffcf7a', transparent: true, opacity: 0, depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }));
+          halo.position.set(lx, y + 2.05, lz);
+          halo.scale.setScalar(2.9);
+          halo.visible = false;
+          this.lampGroup.add(halo);
+          this.lampHalos.push(halo);
+          side = -side;
+        }
+      }
+    }
+    this.scene.add(this.lampGroup);
+  }
+
+  // Roadside wooden welcome signpost showing the player's custom village name.
+  makeWelcomeSign() {
+    this.signGroup = new THREE.Group();
+    const x = 23.2;
+    const z = 28.4;
+    const y = heightAt(x, z);
+    this.signGroup.position.set(x, y, z);
+    this.signGroup.rotation.y = 0.4;
+    const postMat = new THREE.MeshLambertMaterial({ color: '#6b4a30' });
+    const postGeo = new THREE.CylinderGeometry(0.06, 0.075, 1.35, 6);
+    for (const px of [-0.95, 0.95]) {
+      const p = new THREE.Mesh(postGeo, postMat);
+      p.position.set(px, 0.65, 0);
+      this.signGroup.add(p);
+    }
+    const boardGeo = new THREE.BoxGeometry(2.35, 0.85, 0.08);
+    const board = new THREE.Mesh(boardGeo, new THREE.MeshLambertMaterial({ color: '#4f3522' }));
+    board.position.set(0, 1.25, 0);
+    this.signGroup.add(board);
+
+    this.signCanvas = document.createElement('canvas');
+    this.signCanvas.width = 512;
+    this.signCanvas.height = 192;
+    this.signTex = new THREE.CanvasTexture(this.signCanvas);
+    this.signTex.colorSpace = THREE.SRGBColorSpace;
+    const faceMat = new THREE.MeshBasicMaterial({ map: this.signTex });
+    const faceGeo = new THREE.PlaneGeometry(2.22, 0.74);
+    const front = new THREE.Mesh(faceGeo, faceMat);
+    front.position.set(0, 1.25, 0.045);
+    const back = new THREE.Mesh(faceGeo, faceMat);
+    back.position.set(0, 1.25, -0.045);
+    back.rotation.y = Math.PI;
+    this.signGroup.add(front, back);
+    this.signName = '';
+    this.scene.add(this.signGroup);
+    this.setVillageName('M’mudzi');
+  }
+
+  setVillageName(name) {
+    const clean = String(name || 'M’mudzi').trim().slice(0, 22) || 'M’mudzi';
+    if (clean === this.signName || !this.signCanvas) return;
+    this.signName = clean;
+    const g = this.signCanvas.getContext('2d');
+    g.fillStyle = '#efe5cf';
+    g.fillRect(0, 0, 512, 192);
+    // Subtle Malawi flag accent bands along top edge.
+    g.fillStyle = '#1d1d1f'; g.fillRect(0, 0, 512, 14);
+    g.fillStyle = '#c8102e'; g.fillRect(0, 14, 512, 14);
+    g.fillStyle = '#2e7d32'; g.fillRect(0, 28, 512, 14);
+    g.fillStyle = '#5c3c24';
+    g.font = '600 28px -apple-system, BlinkMacSystemFont, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('WELCOME TO', 256, 86);
+    g.fillStyle = '#221810';
+    g.font = '700 52px -apple-system, BlinkMacSystemFont, sans-serif';
+    g.fillText(clean, 256, 146);
+    g.strokeStyle = '#6b4a30';
+    g.lineWidth = 8;
+    g.strokeRect(4, 4, 504, 184);
+    this.signTex.needsUpdate = true;
+  }
+
+  // Festive colorful bunting draped over market/plaza/hall during April & July celebrations.
+  makeBunting() {
+    this.buntingGroup = new THREE.Group();
+    this.buntingKey = '';
+    this.buntingColors = ['#ff453a', '#ffd60a', '#30d158', '#0a84ff', '#ff9f0a'];
+    this.buntingFlagGeo = new THREE.ConeGeometry(0.18, 0.36, 3);
+    this.buntingFlagGeo.rotateX(Math.PI);
+    this.buntingMats = this.buntingColors.map((c) => new THREE.MeshBasicMaterial({ color: c }));
+    this.buntingGroup.visible = false;
+    this.scene.add(this.buntingGroup);
+  }
+
+  syncBunting(state) {
+    const festival = state.month === 3 || state.month === 6;
+    if (!festival) {
+      this.buntingGroup.visible = false;
+      this.buntingKey = '';
+      return;
+    }
+    const spots = state.buildings.filter((b) => b.progress >= 1
+      && (b.type === 'market' || b.type === 'stalls' || b.type === 'plaza' || b.type === 'hall'));
+    const key = `${state.month}|${spots.map((b) => `${b.id}:${b.x}:${b.z}:${b.rot || 0}`).join(',')}`;
+    if (key === this.buntingKey) return;
+    this.buntingKey = key;
+    this.buntingGroup.clear();
+    this.buntingGroup.visible = spots.length > 0;
+    for (const b of spots) {
+      const fp = footprint(b.type, b.rot);
+      if (!fp) continue;
+      const cx = b.x + fp.w / 2;
+      const cz = b.z + fp.h / 2;
+      const baseY = heightAt(cx, cz) + 2.55;
+      const span = Math.max(2.6, fp.w * 0.85);
+      const flags = 7;
+      for (let i = 0; i < flags; i++) {
+        const f = i / (flags - 1);
+        const fx = cx - span / 2 + span * f;
+        const sag = Math.sin(f * Math.PI) * 0.45;
+        const mesh = new THREE.Mesh(this.buntingFlagGeo, this.buntingMats[i % this.buntingMats.length]);
+        mesh.position.set(fx, baseY - sag, cz);
+        this.buntingGroup.add(mesh);
+      }
+    }
+  }
+
+  // Handcrafted wooden dugout canoes drifting gently along the river polyline.
+  makeCanoes() {
+    this.canoes = [];
+    this.canoePts = [];
+    let total = 0;
+    for (let i = 0; i < RIVER.length - 1; i++) {
+      const [ax, az] = RIVER[i];
+      const [bx, bz] = RIVER[i + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      this.canoePts.push({ ax, az, bx, bz, len, start: total });
+      total += len;
+    }
+    this.canoeLen = total;
+    const hullMat = new THREE.MeshLambertMaterial({ color: '#5c3c24' });
+    const rimMat = new THREE.MeshLambertMaterial({ color: '#8a623c' });
+    const personMat = new THREE.MeshLambertMaterial({ color: '#2b4a68' });
+    const wakeMat = new THREE.MeshBasicMaterial({ color: '#e6f5ff', transparent: true, opacity: 0.34, depthWrite: false });
+    const hullGeo = new THREE.CylinderGeometry(0.16, 0.14, 1.45, 7);
+    hullGeo.rotateZ(Math.PI / 2);
+    hullGeo.scale(1, 0.65, 1.25);
+    const bodyGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.36, 6);
+    const headGeo = new THREE.SphereGeometry(0.075, 6, 5);
+    const wakeGeo = new THREE.PlaneGeometry(1.1, 0.42);
+    wakeGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 3; i++) {
+      const g = new THREE.Group();
+      const hull = new THREE.Mesh(hullGeo, hullMat);
+      hull.position.y = 0.06;
+      const bow = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.36, 6), rimMat);
+      bow.rotation.z = -Math.PI / 2;
+      bow.position.set(0.84, 0.09, 0);
+      const stern = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.32, 6), rimMat);
+      stern.rotation.z = Math.PI / 2;
+      stern.position.set(-0.82, 0.09, 0);
+      const torso = new THREE.Mesh(bodyGeo, personMat);
+      torso.position.set(-0.1, 0.28, 0);
+      const head = new THREE.Mesh(headGeo, hullMat);
+      head.position.set(-0.1, 0.52, 0);
+      const wake = new THREE.Mesh(wakeGeo, wakeMat);
+      wake.position.set(-0.92, 0.02, 0);
+      g.add(hull, bow, stern, torso, head, wake);
+      this.scene.add(g);
+      this.canoes.push({
+        group: g,
+        t: 0.22 + i * 0.24,
+        dir: i % 2 ? -1 : 1,
+        speed: 0.022 + i * 0.005,
+        lane: (i - 1) * 0.58,
+        phase: i * 2.1,
+      });
+    }
+  }
+
+  sampleRiver(t) {
+    const d = Math.max(0.05, Math.min(0.95, t)) * this.canoeLen;
+    let seg = this.canoePts[0];
+    for (const s of this.canoePts) {
+      if (d >= s.start && d <= s.start + s.len) { seg = s; break; }
+    }
+    const f = Math.max(0, Math.min(1, (d - seg.start) / Math.max(0.01, seg.len)));
+    const dx = seg.bx - seg.ax;
+    const dz = seg.bz - seg.az;
+    const len = Math.max(0.01, seg.len);
+    return {
+      x: seg.ax + dx * f,
+      z: seg.az + dz * f,
+      tx: dx / len,
+      tz: dz / len,
+    };
+  }
+
+  // Soaring daytime birds gently circling the hills and sky.
+  makeBirds() {
+    this.birds = [];
+    const mat = new THREE.MeshBasicMaterial({ color: '#2b2d30', side: THREE.DoubleSide });
+    const wingGeo = new THREE.BufferGeometry();
+    wingGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, -0.06,  0.42, 0.04, 0.14,  0.14, 0, 0.12,
+    ], 3));
+    wingGeo.computeVertexNormals();
+    for (let i = 0; i < 7; i++) {
+      const g = new THREE.Group();
+      const left = new THREE.Mesh(wingGeo, mat);
+      const right = new THREE.Mesh(wingGeo, mat);
+      right.scale.x = -1;
+      g.add(left, right);
+      this.scene.add(g);
+      const aroundHill = i < 4;
+      this.birds.push({
+        group: g, left, right,
+        cx: aroundHill ? HILL.x + 8 : 28 + (i % 3) * 5,
+        cz: aroundHill ? HILL.z + 9 : 22 + (i % 2) * 8,
+        r: 7 + (i % 4) * 3.5,
+        y: (aroundHill ? 14.5 : 13) + (i % 3) * 1.8,
+        speed: 0.14 + (i % 3) * 0.045,
+        phase: (i / 7) * Math.PI * 2,
+        flapSpeed: 3.2 + (i % 3) * 0.9,
+      });
+    }
+  }
+
+  // Glowing golden-green fireflies drifting near riverbanks and fields at dusk/night.
+  makeFireflies() {
+    const count = 42;
+    const positions = new Float32Array(count * 3);
+    this.fireflyMeta = [];
+    for (let i = 0; i < count; i++) {
+      let x, z;
+      if (i < 24) {
+        const s = this.sampleRiver(0.14 + (i / 24) * 0.72);
+        const side = i % 2 ? 1 : -1;
+        x = s.x - s.tz * side * (2.2 + (i % 3) * 1.1);
+        z = s.z + s.tx * side * (2.2 + (i % 3) * 1.1);
+      } else {
+        x = 6 + ((i * 7.3) % 34);
+        z = 16 + ((i * 5.9) % 24);
+      }
+      const y = heightAt(x, z) + 0.55 + (i % 4) * 0.28;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+      this.fireflyMeta.push({ baseX: x, baseY: y, baseZ: z, phase: i * 1.37, speed: 0.7 + (i % 5) * 0.18 });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const c = document.createElement('canvas');
+    c.width = 32; c.height = 32;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 16);
+    g.addColorStop(0, 'rgba(255, 248, 160, 1)');
+    g.addColorStop(0.4, 'rgba(190, 255, 110, 0.75)');
+    g.addColorStop(1, 'rgba(150, 255, 90, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 32, 32);
+    this.fireflyMat = new THREE.PointsMaterial({
+      map: new THREE.CanvasTexture(c),
+      size: 0.62,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.fireflies = new THREE.Points(geo, this.fireflyMat);
+    this.fireflies.visible = false;
+    this.scene.add(this.fireflies);
+  }
+
+  // Twinkling night sky stars and a serene rising moon arc.
+  makeNightSky() {
+    const count = 170;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const a = hash(i, 1.3) * Math.PI * 2;
+      const elev = 0.22 + hash(i, 5.7) * 0.72;
+      const r = 138 + hash(i, 9.1) * 18;
+      positions[i * 3] = Math.cos(a) * Math.cos(elev) * r;
+      positions[i * 3 + 1] = 18 + Math.sin(elev) * r * 0.62;
+      positions[i * 3 + 2] = Math.sin(a) * Math.cos(elev) * r;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.starMat = new THREE.PointsMaterial({
+      color: '#f2f7ff',
+      size: 1.5,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    });
+    this.stars = new THREE.Points(starGeo, this.starMat);
+    this.stars.visible = false;
+    this.scene.add(this.stars);
+
+    const mc = document.createElement('canvas');
+    mc.width = 128; mc.height = 128;
+    const mctx = mc.getContext('2d');
+    const mg = mctx.createRadialGradient(64, 64, 14, 64, 64, 62);
+    mg.addColorStop(0, 'rgba(255, 250, 224, 1)');
+    mg.addColorStop(0.28, 'rgba(255, 245, 200, 0.92)');
+    mg.addColorStop(0.36, 'rgba(220, 232, 255, 0.26)');
+    mg.addColorStop(1, 'rgba(200, 220, 255, 0)');
+    mctx.fillStyle = mg;
+    mctx.fillRect(0, 0, 128, 128);
+    this.moonMat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(mc),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    });
+    this.moon = new THREE.Sprite(this.moonMat);
+    this.moon.scale.setScalar(18);
+    this.moon.visible = false;
+    this.scene.add(this.moon);
+  }
+
+  burst(x, z, color = '#f0dfc0') {
+    let spawned = 0;
+    const baseY = heightAt(x, z) + 0.35;
+    for (const p of this.bursts) {
+      if (p.age < p.life) continue;
+      const a = (spawned / 6) * Math.PI * 2 + Math.random() * 0.5;
+      const spd = 1.2 + Math.random() * 1.1;
+      p.age = 0;
+      p.life = 0.55 + Math.random() * 0.25;
+      p.vx = Math.cos(a) * spd;
+      p.vz = Math.sin(a) * spd;
+      p.vy = 0.9 + Math.random() * 0.8;
+      p.sprite.position.set(x, baseY, z);
+      p.sprite.scale.setScalar(0.35);
+      p.sprite.material.color.set(color);
+      p.sprite.material.opacity = 0.7;
+      p.sprite.visible = true;
+      spawned += 1;
+      if (spawned >= 6) break;
+    }
+  }
+
+  // Spring-easing shockwave ring & glowing shell pulse on placement, upgrade, or completion.
+  makePopRings() {
+    const ringGeo = new THREE.RingGeometry(0.76, 1, 40);
+    ringGeo.rotateX(-Math.PI / 2);
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < 6; i++) {
+      const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+        color: '#52e06a', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+      }));
+      const shell = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({
+        color: '#ffffff', transparent: true, opacity: 0, depthWrite: false,
+      }));
+      ring.visible = false;
+      shell.visible = false;
+      this.scene.add(ring, shell);
+      this.popRings.push({ ring, shell, age: 1, life: 0.55, w: 3, h: 3 });
+    }
+  }
+
+  pulse(x, z, w = 3, h = 3, color = '#52e06a') {
+    if (!this.popRings?.length) return;
+    const slot = this.popRings.find((p) => p.age >= p.life) || this.popRings[0];
+    slot.age = 0;
+    slot.life = 0.55;
+    slot.w = w;
+    slot.h = h;
+    const cx = x + w / 2;
+    const cz = z + h / 2;
+    const y = heightAt(cx, cz);
+    slot.ring.position.set(cx, y + 0.14, cz);
+    slot.ring.scale.setScalar(Math.max(w, h) * 0.45);
+    slot.ring.material.color.set(color);
+    slot.ring.material.opacity = 0.85;
+    slot.ring.visible = true;
+    slot.shell.position.set(cx, y + 0.6, cz);
+    slot.shell.scale.set(w * 0.92, 0.4, h * 0.92);
+    slot.shell.material.color.set(color);
+    slot.shell.material.opacity = 0.28;
+    slot.shell.visible = true;
+  }
+
+  // SimCity BuildIt–style Data View lenses highlighting service coverage & home status.
+  setLens(lens, state) {
+    this.lens = lens || null;
+    this.lensKey = '';
+    this.lensGroup.visible = Boolean(this.lens);
+    if (this.lens && state) this.syncLens(state);
+    else this.lensGroup.clear();
+  }
+
+  syncLens(state) {
+    if (!this.lens || !state) {
+      if (this.lensGroup) this.lensGroup.visible = false;
+      return;
+    }
+    const key = `${this.lens}|${state.month}|${state.power ? 1 : 0}|${state.buildings.map((b) => `${b.id}:${b.type}:${b.rot || 0}:${b.progress >= 1 ? 1 : 0}:${b.broken ? 1 : 0}`).join(',')}`;
+    if (key === this.lensKey) return;
+    this.lensKey = key;
+    this.lensGroup.clear();
+    this.lensGroup.visible = true;
+    const lens = this.lens;
+    const groups = lens === 'happiness'
+      ? ['water', 'sanitation', 'health', 'education', 'security']
+      : [lens];
+    const discMat = this.lensMats[lens] || this.lensMats.water;
+    const edgeMat = this.lensMats[`${lens}Edge`] || this.lensMats.waterEdge;
+    for (const b of state.buildings) {
+      if (b.progress < 1) continue;
+      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+      if (!d) continue;
+      const fp = footprint(b.type, b.rot);
+      const cx = b.x + fp.w / 2;
+      const cz = b.z + fp.h / 2;
+      // Service coverage discs for matching active service buildings.
+      const r = COVERAGE[b.type];
+      if (r && !b.broken && !(d.needsPower && !state.power)) {
+        const matches = groups.some((g) => SERVICE_GROUPS[g]?.includes(b.type));
+        if (matches) {
+          const disc = new THREE.Mesh(this.lensDiscGeo, discMat);
+          disc.position.set(cx, 0.06, cz);
+          disc.scale.setScalar(r);
+          const edge = new THREE.Mesh(this.lensRingGeo, edgeMat);
+          edge.position.set(cx, 0.08, cz);
+          edge.scale.setScalar(r);
+          this.lensGroup.add(disc, edge);
+        }
+      }
+      // Color-coded footprint pads under finished residential buildings.
+      if (d.housing) {
+        let level = 'bad';
+        if (lens === 'happiness') {
+          const st = homeStatus(state, b);
+          level = !st ? 'bad' : st.happiness >= 70 ? 'good' : st.happiness >= 45 ? 'mid' : 'bad';
+        } else {
+          const val = coverageAt(state, cx, cz, lens);
+          level = val >= 0.65 ? 'good' : val >= 0.3 ? 'mid' : 'bad';
+        }
+        const pad = new THREE.Mesh(this.lensPadGeo, this.lensMats[level]);
+        pad.position.set(cx, 0.11, cz);
+        pad.scale.set(fp.w + 0.55, 1, fp.h + 0.55);
+        this.lensGroup.add(pad);
+      }
+    }
+  }
+
   makeGhost() {
     this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 0.35, 1), new THREE.MeshBasicMaterial({ color: '#52e06a', transparent: true, opacity: 0.45, depthWrite: false }));
     this.ghost.visible = false;
+    this.ghostArrow = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.72, 3), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.85, depthWrite: false }));
+    this.ghostArrow.rotation.x = Math.PI / 2;
+    this.ghostArrow.visible = false;
     const lines = [];
     for (let x = 0; x <= MAP_W; x++) lines.push(x, 0.05, 0, x, 0.05, MAP_H);
     for (let z = 0; z <= MAP_H; z++) lines.push(0, 0.05, z, MAP_W, 0.05, z);
@@ -674,7 +1371,7 @@ export class World {
     this.select = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 0.02, 1)), new THREE.LineBasicMaterial({ color: '#ffd75a', depthTest: false }));
     this.select.visible = false;
     this.select.renderOrder = 5;
-    this.scene.add(this.ghost, this.grid, this.select);
+    this.scene.add(this.ghost, this.ghostArrow, this.grid, this.select);
   }
 
   setCoverRing(type, cx, cz) {
@@ -685,20 +1382,42 @@ export class World {
     this.coverRing.position.set(cx, 0.09, cz);
     this.coverRing.scale.setScalar(COVERAGE[type]);
     this.coverRing.visible = true;
+    this.coverFill.material.color.set(color);
+    this.coverFill.position.set(cx, 0.07, cz);
+    this.coverFill.scale.setScalar(COVERAGE[type]);
+    this.coverFill.visible = true;
   }
 
-  showGhost(type, x, z, ok) {
+  hideCoverRing() {
+    this.coverRing.visible = false;
+    this.coverFill.visible = false;
+  }
+
+  showGhost(type, x, z, ok, rot = 0) {
     this.grid.visible = Boolean(type);
     this.ghost.visible = Boolean(type) && x !== null;
+    const isRoad = Boolean(type && ROAD_DEFS[type]);
+    const r = isRoad ? 0 : ((rot || 0) & 3);
+    const fp = type ? (ROAD_DEFS[type] || footprint(type, r)) : null;
     this.ghostCover = Boolean(type && x !== null && COVERAGE[type]);
-    if (this.ghostCover) {
-      const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type];
-      this.setCoverRing(type, x + d.w / 2, z + d.h / 2);
-    } else this.coverRing.visible = false;
-    if (!this.ghost.visible) return;
-    const d = BUILDINGS[type] || MATERIAL_BUILDINGS[type] || ROAD_DEFS[type];
-    this.ghost.scale.set(d.w, 1, d.h);
-    this.ghost.position.set(x + d.w / 2, 0.2, z + d.h / 2);
+    if (this.ghostCover && fp) {
+      this.setCoverRing(type, x + fp.w / 2, z + fp.h / 2);
+    } else this.hideCoverRing();
+    if (!this.ghost.visible || !fp) {
+      this.ghostArrow.visible = false;
+      return;
+    }
+    const cx = x + fp.w / 2;
+    const cz = z + fp.h / 2;
+    this.ghost.scale.set(fp.w, 1, fp.h);
+    this.ghost.position.set(cx, 0.2, cz);
+    this.ghostArrow.visible = !isRoad;
+    if (!isRoad) {
+      const ry = r * (Math.PI / 2);
+      const fwd = Math.max(fp.w, fp.h) * 0.5 + 0.42;
+      this.ghostArrow.position.set(cx + Math.sin(ry) * fwd, 0.28, cz + Math.cos(ry) * fwd);
+      this.ghostArrow.rotation.set(Math.PI / 2, 0, -ry);
+    }
     if (this.ghostOk !== ok) {
       this.ghostOk = ok;
       this.ghost.material.color.set(ok ? '#52e06a' : '#ff4a3a');
@@ -708,13 +1427,13 @@ export class World {
   showSelection(b) {
     this.select.visible = Boolean(b);
     if (b && COVERAGE[b.type]) {
-      const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
-      this.setCoverRing(b.type, b.x + d.w / 2, b.z + d.h / 2);
-    } else if (!this.ghostCover) this.coverRing.visible = false;
+      const fp = footprint(b.type, b.rot);
+      this.setCoverRing(b.type, b.x + fp.w / 2, b.z + fp.h / 2);
+    } else if (!this.ghostCover) this.hideCoverRing();
     if (!b) return;
-    const d = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
-    this.select.scale.set(d.w, 1, d.h);
-    this.select.position.set(b.x + d.w / 2, 0.12, b.z + d.h / 2);
+    const fp = footprint(b.type, b.rot);
+    this.select.scale.set(fp.w, 1, fp.h);
+    this.select.position.set(b.x + fp.w / 2, 0.12, b.z + fp.h / 2);
   }
 
   // Brings meshes in line with the simulation state.
@@ -752,12 +1471,13 @@ export class World {
     let removed = 0;
     let pending = 0;
     this.chimneys = [];
+    this.lanternSpots = [];
     for (const b of state.buildings) {
       seen.add(b.id);
-      const def = BUILDINGS[b.type] || MATERIAL_BUILDINGS[b.type];
+      const fp = footprint(b.type, b.rot);
       // Construction progress only matters at quarter steps: rebuilding on every
       // tick of the bar would re-merge the chunk over and over.
-      const key = `${b.type}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
+      const key = `${b.type}:${b.rot || 0}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
       const known = this.batch.has(b.id, key, b);
       if (!known && spent() > budget) {
         // Out of time for this frame: the model follows on the next one.
@@ -766,15 +1486,22 @@ export class World {
       }
       if (!known) {
         const group = createModel(b);
-        this.batch.set(b.id, key, b, group, b.x + def.w / 2, b.z + def.h / 2);
+        this.batch.set(b.id, key, b, group, b.x + fp.w / 2, b.z + fp.h / 2);
         if (b.progress >= 1) added.push(b);
       }
       if (b.type === 'field' && spent() <= budget) this.syncCrop(b);
       if (b.progress >= 1) {
-        const at = (x, y, z) => this.chimneys.push([b.x + def.w / 2 + x, y, b.z + def.h / 2 + z]);
+        const cx = b.x + fp.w / 2;
+        const cz = b.z + fp.h / 2;
+        const at = (x, y, z) => this.chimneys.push([cx + x, y, cz + z]);
         if (b.type === 'kiln' && !rainy) { at(-1.0, 2.0, -0.5); at(0.1, 2.0, -0.5); }
         if (b.type === 'hut' && b.id % 2) at(0.75, 0.25, 1.08);
         if (b.type === 'factory') at(2.4, 3.5, -1.9);
+        if (this.lanternSpots.length < this.lanterns.length
+          && (b.type === 'stalls' || b.type === 'market' || b.type === 'hall' || b.type === 'chigayo'
+            || b.type === 'clinic' || b.type === 'plaza' || b.type === 'garden' || (b.type === 'brickhouse' && b.id % 2))) {
+          this.lanternSpots.push([cx, heightAt(cx, cz) + 1.1, cz, b.type === 'market' || b.type === 'hall' || b.type === 'plaza' ? 4.6 : 3.2]);
+        }
       }
     }
     let changed = false;
@@ -811,6 +1538,7 @@ export class World {
         else for (const b of added) this.coverFootprint(b);
       }
     }
+    if (this.lens) this.syncLens(state);
     return busy;
   }
 
@@ -858,7 +1586,9 @@ export class World {
       mesh.setMatrixAt(i, m);
     });
     mesh.userData.key = key;
-    mesh.position.set(b.x + def.w / 2, 0, b.z + def.h / 2);
+    const fp = footprint(b.type, b.rot);
+    mesh.position.set(b.x + fp.w / 2, 0, b.z + fp.h / 2);
+    mesh.rotation.y = ((b.rot || 0) & 3) * (Math.PI / 2);
     this.scene.add(mesh);
     this.crops.set(b.id, mesh);
   }
@@ -874,6 +1604,8 @@ export class World {
     this.layoutKey = '';
     this.needFullVegetation = true;
     this.wet = null;
+    this.lensKey = '';
+    this.lensGroup?.clear();
   }
 
   ray(clientX, clientY) {
@@ -894,6 +1626,18 @@ export class World {
     return this.ray(clientX, clientY).ray.intersectPlane(this.groundPlane, this.groundOut);
   }
 
+  // Projects a 3D world point to viewport pixel coordinates for floating feedback labels.
+  project(x, y, z) {
+    this.projVec ??= new THREE.Vector3();
+    const v = this.projVec.set(x, y, z).project(this.camera);
+    const r = this.viewRect ?? this.renderer.domElement.getBoundingClientRect();
+    return {
+      x: r.left + (v.x * 0.5 + 0.5) * r.width,
+      y: r.top + (-v.y * 0.5 + 0.5) * r.height,
+      visible: v.z > -1 && v.z < 1 && v.x > -1.05 && v.x < 1.05 && v.y > -1.05 && v.y < 1.05,
+    };
+  }
+
   pickBuilding(clientX, clientY, state) {
     const hit = this.ray(clientX, clientY).intersectObjects(this.batch.targets(), true)[0];
     const id = hit ? this.batch.resolve(hit) : null;
@@ -908,26 +1652,262 @@ export class World {
     });
   }
 
-  animate(dt, time, state) {
+  animate(dt, time, state, hour = 11, followTarget = null) {
     const rainy = isRainy(state.month);
     // Downpours come and go during the rainy season.
     const pouring = rainy && Math.sin(time * 0.11) + Math.sin(time * 0.047) > 0.55;
+    this.pouring = pouring;
     this.rain.visible = pouring;
     if (pouring) {
       this.rain.position.y -= dt * 14;
       if (this.rain.position.y < -6) this.rain.position.y = 0;
     }
+
+    // Living dawn → midday → golden-hour → serene twilight lighting cycle.
+    const h = ((hour % 24) + 24) % 24;
+    const isNight = h >= 19.5 || h < 4.8;
+    const isDawn = h >= 4.8 && h < 7.8;
+    const isDusk = h >= 16.5 && h < 19.5;
+    const nightWeight = isNight ? 1
+      : isDawn ? 1 - Math.min(1, (h - 4.8) / 3)
+        : isDusk ? Math.min(1, (h - 16.5) / 3)
+          : 0;
+    const warmWeight = isDawn ? Math.sin(((h - 4.8) / 3) * Math.PI)
+      : isDusk ? Math.sin(((h - 16.5) / 3) * Math.PI)
+        : 0;
+
     const k = 1 - Math.exp(-dt * 1.5);
-    this.sun.intensity += ((pouring ? 1.3 : 2.5) - this.sun.intensity) * k;
+    // Occasional gentle distant lightning flash during heavy rainy-season downpours.
+    this.lightningNow = false;
+    if (pouring) {
+      this.nextLightning -= dt;
+      if (this.nextLightning <= 0) {
+        this.lightningFlash = 1;
+        this.lightningNow = true;
+        this.nextLightning = 11 + Math.random() * 18;
+      }
+    } else {
+      this.nextLightning = Math.min(this.nextLightning, 12);
+    }
+    this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
+    const flash = this.lightningFlash * 1.65;
+    const targetSun = (pouring ? 1.25 : 2.5) * (1 - nightWeight * 0.55) + flash;
+    this.sun.intensity += (targetSun - this.sun.intensity) * (flash > 0.05 ? 0.55 : k);
+    this.hemi.intensity += ((1.9 - nightWeight * 0.65) - this.hemi.intensity) * k;
+
     // Cached colours: allocating one per frame was pure GC churn.
     this.skyColor ??= new THREE.Color();
+    this.skyNight ??= new THREE.Color('#4a5f78');
+    this.skyWarm ??= new THREE.Color('#e8be96');
+    this.sunDay ??= new THREE.Color('#ffe6bd');
+    this.sunWarm ??= new THREE.Color('#ffaa66');
+    this.sunNight ??= new THREE.Color('#9ab8de');
+
     this.skyColor.set(pouring ? '#8e9ea8' : rainy ? '#b6d2e4' : '#cddbdc');
+    if (warmWeight > 0.01 && !pouring) this.skyColor.lerp(this.skyWarm, warmWeight * 0.52);
+    if (nightWeight > 0.01) this.skyColor.lerp(this.skyNight, nightWeight * 0.72);
     this.scene.background.lerp(this.skyColor, k);
     this.scene.fog.color.copy(this.scene.background);
+
+    this.sunTargetColor ??= new THREE.Color();
+    this.sunTargetColor.copy(this.sunDay);
+    if (warmWeight > 0.01) this.sunTargetColor.lerp(this.sunWarm, warmWeight * 0.75);
+    if (nightWeight > 0.01) this.sunTargetColor.lerp(this.sunNight, nightWeight * 0.8);
+    this.sun.color.lerp(this.sunTargetColor, k);
+
+    // Subtle river shimmer and gentle tide breathing.
     if (this.waterRainy !== rainy) {
       this.waterRainy = rainy;
-      this.water.position.y = rainy ? 0.07 : -0.05;
       this.water.material.color.set(rainy ? '#5f8c92' : '#4a8ea6');
+    }
+    this.water.position.y = (rainy ? 0.07 : -0.05) + Math.sin(time * 0.9) * 0.014;
+    if (this.water.material.shininess !== undefined) {
+      this.water.material.shininess = (rainy ? 85 : 115) + Math.sin(time * 1.6) * 18;
+    }
+
+    // Gentle wind sway across planted crop meshes.
+    const swayAmp = pouring ? 0.036 : 0.018;
+    for (const [id, mesh] of this.crops) {
+      mesh.rotation.z = Math.sin(time * 1.4 + id * 0.7) * swayAmp;
+    }
+
+    // Warm village lantern glows fade in softly at dusk and out at dawn.
+    const glow = Math.max(nightWeight, warmWeight * 0.45);
+    for (let i = 0; i < this.lanterns.length; i++) {
+      const s = this.lanterns[i];
+      const spot = this.lanternSpots[i];
+      if (!spot || glow < 0.04) { s.visible = false; continue; }
+      s.visible = true;
+      s.position.set(spot[0], spot[1], spot[2]);
+      const pulse = 1 + Math.sin(time * 2.4 + i * 1.7) * 0.06;
+      s.scale.setScalar(spot[3] * pulse);
+      s.material.opacity = glow * 0.24;
+    }
+
+    // Paved-road solar streetlamps illuminate automatically at dusk and night.
+    if (this.lampGroup) {
+      this.lampGroup.visible = Boolean(state.paved);
+      if (state.paved) {
+        const on = glow > 0.05;
+        this.lampBulbMat.color.set(on ? '#ffe29e' : '#9aa4ad');
+        for (let i = 0; i < this.lampHalos.length; i++) {
+          const halo = this.lampHalos[i];
+          halo.visible = on;
+          if (on) halo.material.opacity = glow * 0.34;
+        }
+      }
+    }
+
+    // Festive bunting gently sways in the breeze during April & July celebrations.
+    if (this.buntingGroup) {
+      this.syncBunting(state);
+      if (this.buntingGroup.visible) {
+        this.buntingGroup.children.forEach((flag, idx) => {
+          flag.rotation.z = Math.sin(time * 2.2 + idx * 0.6) * 0.14;
+        });
+      }
+    }
+    if (state.name && state.name !== this.signName) this.setVillageName(state.name);
+
+    // Drifting sky clouds shift tint with weather and time of day.
+    if (this.clouds) {
+      this.cloudMat.opacity = pouring ? 0.55 : rainy ? 0.46 : 0.34;
+      this.cloudMat.color.set(pouring ? '#7d8a96' : nightWeight > 0.5 ? '#6d829c' : warmWeight > 0.35 ? '#f5d5ba' : '#ffffff');
+      for (const c of this.clouds) {
+        c.group.position.x += c.speed * (pouring ? 2.1 : 1) * dt;
+        if (c.group.position.x > 105) c.group.position.x = -45;
+      }
+    }
+
+    // Dugout fishing canoes cruising gently along the river.
+    if (this.canoes?.length) {
+      const hasFishery = state.buildings.some((b) => b.type === 'fishery' && b.progress >= 1);
+      const riverY = (rainy ? 0.07 : -0.05) + Math.sin(time * 0.9) * 0.014;
+      this.canoes.forEach((c, idx) => {
+        const show = idx < 2 || hasFishery;
+        c.group.visible = show;
+        if (!show) return;
+        c.t += c.dir * c.speed * (pouring ? 0.55 : 1) * dt;
+        if (c.t > 0.88) { c.t = 0.88; c.dir = -1; }
+        if (c.t < 0.14) { c.t = 0.14; c.dir = 1; }
+        const s = this.sampleRiver(c.t);
+        const nx = -s.tz;
+        const nz = s.tx;
+        c.group.position.set(
+          s.x + nx * c.lane,
+          riverY + Math.sin(time * 2.1 + c.phase) * 0.025,
+          s.z + nz * c.lane,
+        );
+        c.group.rotation.y = Math.atan2(-(s.tz * c.dir), s.tx * c.dir);
+        c.group.rotation.z = Math.sin(time * 1.7 + c.phase) * 0.035;
+      });
+    }
+
+    // Soaring daytime birds circling the hills and sky.
+    if (this.birds?.length) {
+      const showBirds = nightWeight < 0.55 && !pouring;
+      for (const b of this.birds) {
+        b.group.visible = showBirds;
+        if (!showBirds) continue;
+        const a = time * b.speed + b.phase;
+        const x = b.cx + Math.cos(a) * b.r;
+        const z = b.cz + Math.sin(a) * b.r * 0.78;
+        b.group.position.set(x, b.y + Math.sin(a * 2.1) * 0.8, z);
+        b.group.rotation.y = Math.atan2(-Math.cos(a) * b.r * 0.78, -Math.sin(a) * b.r);
+        const flap = Math.sin(time * b.flapSpeed + b.phase) * 0.45;
+        b.left.rotation.z = flap;
+        b.right.rotation.z = -flap;
+      }
+    }
+
+    // Glowing fireflies drifting above riverbanks and fields at dusk and night.
+    if (this.fireflies) {
+      const ffGlow = Math.max(0, Math.min(1, (nightWeight - 0.15) * 1.4, 1 - (pouring ? 0.85 : 0)));
+      const duskBoost = warmWeight > 0.3 ? (warmWeight - 0.3) * 0.8 : 0;
+      const level = Math.max(ffGlow, duskBoost) * (pouring ? 0.2 : 1);
+      this.fireflies.visible = level > 0.04;
+      if (this.fireflies.visible) {
+        this.fireflyMat.opacity = level * (0.68 + Math.sin(time * 2.6) * 0.18);
+        const attr = this.fireflies.geometry.attributes.position;
+        const arr = attr.array;
+        for (let i = 0; i < this.fireflyMeta.length; i++) {
+          const m = this.fireflyMeta[i];
+          const p = time * m.speed + m.phase;
+          arr[i * 3] = m.baseX + Math.sin(p * 0.9) * 0.65;
+          arr[i * 3 + 1] = m.baseY + Math.sin(p * 1.4) * 0.32;
+          arr[i * 3 + 2] = m.baseZ + Math.cos(p * 0.75) * 0.65;
+        }
+        attr.needsUpdate = true;
+      }
+    }
+
+    // Twinkling stars and rising moon at dusk/night.
+    if (this.stars && this.moon) {
+      const starLevel = pouring ? 0 : Math.max(0, (nightWeight - 0.18) / 0.82);
+      this.stars.visible = starLevel > 0.03;
+      this.moon.visible = starLevel > 0.05;
+      if (this.stars.visible) {
+        this.stars.position.copy(this.controls.target);
+        this.starMat.opacity = starLevel * (0.72 + Math.sin(time * 1.9) * 0.12);
+      }
+      if (this.moon.visible) {
+        const arc = h >= 18 ? (h - 18) / 11 : (h + 6) / 11;
+        const angle = -0.75 + Math.max(0, Math.min(1, arc)) * 1.5;
+        this.moon.position.set(
+          this.controls.target.x + Math.sin(angle) * 95,
+          36 + Math.cos(angle) * 28,
+          this.controls.target.z - 98,
+        );
+        this.moonMat.opacity = starLevel * 0.92;
+      }
+    }
+
+    // Subtle dry-season dust drifting across dirt roads.
+    if (this.dust) {
+      const dusty = !rainy && !pouring && nightWeight < 0.7;
+      for (const d of this.dust) {
+        d.sprite.visible = dusty;
+        if (!dusty) continue;
+        const p = (time * d.speed + d.phase) % 6.283;
+        d.sprite.position.x = d.baseX + Math.sin(p) * 1.4;
+        d.sprite.position.z = d.baseZ + Math.cos(p * 0.7) * 0.8;
+        d.sprite.position.y = 0.25 + (Math.sin(p * 2) * 0.5 + 0.5) * 0.55;
+        d.sprite.scale.setScalar(1.1 + Math.sin(p) * 0.35);
+        d.sprite.material.opacity = (0.5 - Math.abs(Math.sin(p) - 0.5)) * 0.26;
+      }
+    }
+
+    // Dust bursts from placement & completed construction.
+    for (const p of this.bursts) {
+      if (p.age >= p.life) continue;
+      p.age += dt;
+      if (p.age >= p.life) { p.sprite.visible = false; continue; }
+      const f = p.age / p.life;
+      p.sprite.position.x += p.vx * dt * (1 - f * 0.6);
+      p.sprite.position.z += p.vz * dt * (1 - f * 0.6);
+      p.sprite.position.y += p.vy * dt * (1 - f * 0.7);
+      p.sprite.scale.setScalar(0.35 + f * 1.15);
+      p.sprite.material.opacity = (1 - f) * 0.62;
+    }
+
+    // Spring-bounce placement & completion pulse rings.
+    for (const p of this.popRings) {
+      if (p.age >= p.life) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.ring.visible = false;
+        p.shell.visible = false;
+        continue;
+      }
+      const f = p.age / p.life;
+      const easeOut = 1 - Math.pow(1 - f, 3);
+      const base = Math.max(p.w, p.h);
+      p.ring.scale.setScalar(base * (0.42 + easeOut * 0.72));
+      p.ring.material.opacity = (1 - f) * 0.85;
+      const spring = 1 + Math.sin(f * Math.PI * 2) * (1 - f) * 0.18;
+      p.shell.scale.set(p.w * spring, 0.4 + easeOut * 1.45, p.h * spring);
+      p.shell.position.y = heightAt(p.shell.position.x, p.shell.position.z) + p.shell.scale.y * 0.5;
+      p.shell.material.opacity = (1 - f) * 0.24;
     }
 
     this.smoke.forEach((p, i) => {
@@ -941,6 +1921,47 @@ export class World {
       p.sprite.scale.setScalar((low ? 0.18 : 0.35) + p.t * (low ? 0.6 : 1.4));
       p.sprite.material.opacity = (1 - p.t) * 0.55;
     });
+
+    // Smooth camera focus & rotation damping.
+    const camK = 1 - Math.exp(-dt * 7.5);
+    if (this.focusGoal) {
+      const dx = (this.focusGoal.x - this.controls.target.x) * camK;
+      const dz = (this.focusGoal.z - this.controls.target.z) * camK;
+      this.controls.target.x += dx;
+      this.controls.target.z += dz;
+      this.camera.position.x += dx;
+      this.camera.position.z += dz;
+      if (Math.hypot(this.focusGoal.x - this.controls.target.x, this.focusGoal.z - this.controls.target.z) < 0.08) {
+        this.focusGoal = null;
+      }
+    }
+    if (this.followActive && followTarget) {
+      const fk = 1 - Math.exp(-dt * 4.2);
+      const dist = followTarget.dist || 9;
+      const desiredTx = Math.max(2, Math.min(MAP_W - 2, followTarget.x + followTarget.fx * 1.4));
+      const desiredTz = Math.max(2, Math.min(MAP_H - 2, followTarget.z + followTarget.fz * 1.4));
+      const desiredCx = desiredTx - followTarget.fx * dist;
+      const desiredCz = desiredTz - followTarget.fz * dist;
+      const desiredCy = Math.max(3.6, heightAt(desiredCx, desiredCz) + 4.4);
+      this.controls.target.x += (desiredTx - this.controls.target.x) * fk;
+      this.controls.target.z += (desiredTz - this.controls.target.z) * fk;
+      this.camera.position.x += (desiredCx - this.camera.position.x) * fk;
+      this.camera.position.y += (desiredCy - this.camera.position.y) * fk;
+      this.camera.position.z += (desiredCz - this.camera.position.z) * fk;
+    } else if (this.showcaseOrbit) {
+      this.rotVec ??= new THREE.Vector3();
+      this.rotAxis ??= new THREE.Vector3(0, 1, 0);
+      this.rotVec.copy(this.camera.position).sub(this.controls.target).applyAxisAngle(this.rotAxis, dt * 0.14);
+      this.camera.position.copy(this.controls.target).add(this.rotVec);
+    }
+    if (Math.abs(this.rotateGoal) > 0.002) {
+      const stepAngle = this.rotateGoal * camK;
+      this.rotateGoal -= stepAngle;
+      this.rotVec ??= new THREE.Vector3();
+      this.rotAxis ??= new THREE.Vector3(0, 1, 0);
+      this.rotVec.copy(this.camera.position).sub(this.controls.target).applyAxisAngle(this.rotAxis, stepAngle);
+      this.camera.position.copy(this.controls.target).add(this.rotVec);
+    }
 
     // Keep the camera over the district.
     const t = this.controls.target;

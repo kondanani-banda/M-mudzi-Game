@@ -6,7 +6,7 @@ export const isRoadType = (type) => type === 'road' || type === 'bridge';
 
 // While the player is placing or erasing, one-finger/drag belongs to the map
 // editor rather than to MapControls' camera gesture.
-export const needsPaintLock = (ui) => Boolean(ui.placing || ui.removing);
+export const needsPaintLock = (ui) => Boolean(ui.placing || ui.removing || ui.moving);
 
 // On touch screens, big or expensive buildings need a preview tap before they
 // are placed; roads and desktop clicks commit immediately.

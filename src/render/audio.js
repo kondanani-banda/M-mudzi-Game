@@ -15,6 +15,9 @@ export class Sound {
     this.windGain = null;
     this.millGain = null;
     this.birdAt = 4;
+    this.cricketAt = 2;
+    this.roosterAt = 6;
+    this.marketGain = null;
   }
 
   unlock() {
@@ -66,6 +69,15 @@ export class Sound {
       this.millGain.gain.value = 0;
       mill.connect(millFilter).connect(this.millGain).connect(this.master);
       mill.start();
+
+      // Soft warm market murmur near stalls/market during the day.
+      const mktFilter = this.ctx.createBiquadFilter();
+      mktFilter.type = 'bandpass';
+      mktFilter.frequency.value = 520;
+      mktFilter.Q.value = 1.4;
+      this.marketGain = this.ctx.createGain();
+      this.marketGain.gain.value = 0;
+      noise.connect(mktFilter).connect(this.marketGain).connect(this.master);
     } catch {
       this.ctx = null;
     }
@@ -88,6 +100,8 @@ export class Sound {
       build: [[220, 0.08], [330, 0.08]],
       error: [[180, 0.14]],
       star: [[523, 0.09], [659, 0.09], [784, 0.16]],
+      harvest: [[440, 0.07], [554, 0.07], [659, 0.12]],
+      fanfare: [[523, 0.09], [659, 0.09], [784, 0.1], [1047, 0.22]],
     }[kind] || [[440, 0.045]];
     const now = this.ctx.currentTime;
     let t = now;
@@ -123,19 +137,98 @@ export class Sound {
     osc.stop(now + 0.2);
   }
 
-  update(dt, { hour, pouring, rainy, mills, paused }) {
+  cricket() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const pulses = 2 + Math.floor(Math.random() * 2);
+    for (let i = 0; i < pulses; i++) {
+      const t = now + i * 0.11;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 3900 + Math.random() * 500;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.006, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
+      osc.connect(gain).connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.085);
+    }
+  }
+
+  thunder() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 1.4);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(160, now);
+    filter.frequency.exponentialRampToValueAtTime(55, now + 1.3);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.35);
+    src.connect(filter).connect(gain).connect(this.master);
+    src.start(now);
+    src.stop(now + 1.4);
+  }
+
+  rooster() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const notes = [[680, 760, 0.09, 0], [820, 720, 0.08, 0.1], [940, 1020, 0.11, 0.2], [960, 620, 0.32, 0.32]];
+    for (const [f0, f1, dur, offset] of notes) {
+      const t = now + offset;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1100;
+      filter.Q.value = 2;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.014, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(filter).connect(gain).connect(this.master);
+      osc.start(t);
+      osc.stop(t + dur + 0.03);
+    }
+  }
+
+  update(dt, { hour, pouring, rainy, mills, nearMarket = false, paused }) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const k = 1 - Math.exp(-dt * 1.6);
     const day = hour >= 5 && hour < 19;
+    const morning = hour >= 5.5 && hour < 7.8;
+    const evening = hour >= 18.5 || hour < 5.5;
     const rain = !paused && pouring ? 0.055 : rainy ? 0.008 : 0;
     const wind = paused ? 0.002 : rainy ? 0.012 : 0.018;
+    const mkt = !paused && !pouring && day && nearMarket ? 0.016 : 0;
     this.rainGain.gain.value += (rain - this.rainGain.gain.value) * k;
     this.windGain.gain.value += (wind - this.windGain.gain.value) * k;
     this.millGain.gain.value += ((!paused && mills ? 0.012 : 0) - this.millGain.gain.value) * k;
+    if (this.marketGain) this.marketGain.gain.value += (mkt - this.marketGain.gain.value) * k;
     this.birdAt -= dt;
     if (this.birdAt <= 0) {
       this.birdAt = 3 + Math.random() * 7;
       if (!paused && !pouring && day) this.chirp();
+    }
+    this.roosterAt -= dt;
+    if (this.roosterAt <= 0) {
+      this.roosterAt = 9 + Math.random() * 14;
+      if (!paused && !pouring && morning) this.rooster();
+    }
+    this.cricketAt -= dt;
+    if (this.cricketAt <= 0) {
+      this.cricketAt = 1.8 + Math.random() * 3.4;
+      if (!paused && !pouring && evening) this.cricket();
     }
   }
 }

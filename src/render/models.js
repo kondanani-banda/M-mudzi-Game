@@ -377,6 +377,69 @@ const builders = {
     }
     k.box(1.5, 0, 0.95, 0.5, 0.6, 0.3, '#5c6164');
   },
+  garden(k) {
+    // Raised stone-edged bed filled with dark loam, blooms, shrubs, and a bench.
+    k.box(0, 0, 0, 1.75, 0.14, 1.75, '#b8b0a0');
+    k.box(0, 0.14, -0.1, 1.45, 0.08, 1.2, '#5e432c');
+    const blooms = ['#f5a623', '#ff6b4a', '#ffd60a', '#d94f70'];
+    for (let i = 0; i < 14; i++) {
+      const x = (rnd() - 0.5) * 1.15;
+      const z = -0.1 + (rnd() - 0.5) * 0.9;
+      k.ball(x, 0.27, z, 0.11, '#3d7a36', 0.85, 1);
+      k.ball(x, 0.34, z, 0.075, blooms[i % blooms.length], 0.9, 1);
+    }
+    for (const sx of [-0.62, 0.62]) k.ball(sx, 0.3, -0.58, 0.22, '#4d7d2f', 0.85, 1);
+    // Timber bench along the front edge.
+    k.box(0, 0.24, 0.72, 1.1, 0.05, 0.24, WOOD);
+    for (const lx of [-0.42, 0.42]) k.box(lx, 0, 0.72, 0.09, 0.24, 0.2, '#5c4028');
+  },
+  plaza(k) {
+    // Circular paved gathering plaza shaded by a young baobab tree.
+    k.cyl(0, 0, 0, 1.45, 1.5, 0.1, '#c9c1b0', 16);
+    k.cyl(0, 0.1, 0, 1.12, 1.12, 0.02, '#dfd7c5', 16);
+    // Low stone seating segments around the edge.
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      k.add(new THREE.BoxGeometry(0.75, 0.22, 0.24), '#a89f8d', Math.cos(a) * 1.15, 0.21, Math.sin(a) * 1.15, 0, -a + Math.PI / 2, 0);
+    }
+    // Centerpiece stout baobab tree.
+    k.cyl(0, 0.1, 0, 0.22, 0.36, 1.45, '#9a7d68', 9);
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.05;
+      const end = [Math.cos(a) * 0.78, 1.85 + rnd() * 0.3, Math.sin(a) * 0.78];
+      k.rod([0, 1.35, 0], end, 0.09, '#8f735f');
+      k.ball(end[0], end[1] + 0.08, end[2], 0.36, '#5c7c32', 0.58, 1);
+    }
+    k.ball(0, 2.05, 0, 0.44, '#6d8d3b', 0.62, 1);
+    // Corner low garden bollards.
+    for (const [bx, bz] of [[-1.18, -1.18], [1.18, -1.18], [-1.18, 1.18], [1.18, 1.18]]) {
+      k.cyl(bx, 0, bz, 0.06, 0.07, 0.42, '#5c6164', 6);
+      k.box(bx, 0.42, bz, 0.12, 0.12, 0.12, '#ffd666');
+    }
+  },
+  pitch(k) {
+    // Grass surround + packed-earth village football pitch with chalk markings.
+    k.box(0, 0, 0, 4.9, 0.06, 3.9, '#6e9442');
+    k.box(0, 0.06, 0, 4.4, 0.02, 3.3, '#be8c5a');
+    const line = '#f4f0e4';
+    k.box(0, 0.085, -1.52, 4.2, 0.01, 0.06, line);
+    k.box(0, 0.085, 1.52, 4.2, 0.01, 0.06, line);
+    k.box(-2.08, 0.085, 0, 0.06, 0.01, 3.1, line);
+    k.box(2.08, 0.085, 0, 0.06, 0.01, 3.1, line);
+    k.box(0, 0.085, 0, 0.05, 0.01, 3.1, line);
+    k.add(new THREE.RingGeometry(0.45, 0.51, 24), line, 0, 0.095, 0, -Math.PI / 2);
+    // Goalposts on both ends.
+    for (const gx of [-2.08, 2.08]) {
+      const back = gx < 0 ? gx - 0.25 : gx + 0.25;
+      for (const gz of [-0.52, 0.52]) {
+        k.cyl(gx, 0.08, gz, 0.03, 0.03, 0.62, '#f4f0e4', 6);
+        k.rod([gx, 0.7, gz], [back, 0.08, gz], 0.02, '#e2ddd0');
+      }
+      k.rod([gx, 0.7, -0.52], [gx, 0.7, 0.52], 0.03, '#f4f0e4');
+    }
+    // Football at center spot.
+    k.ball(0, 0.14, 0, 0.075, '#f6f6f6', 1, 1);
+  },
   monument(k, g) {
     k.cyl(0, 0, 0, 2.25, 2.25, 0.22, '#c8c3b6', 12);
     k.cyl(0, 0.22, 0, 1.85, 1.7, 0.35, '#b8b2a4', 12);

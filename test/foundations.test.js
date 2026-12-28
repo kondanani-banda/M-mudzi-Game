@@ -42,7 +42,7 @@ test('older saves migrate forward without losing progress', () => {
   assert.equal(migrated.money, old.money);
   assert.deepEqual(migrated.history, []);
   assert.equal(migrated.policies.levy, 0);
-  assert.equal(migrated.showAnnualReport, true);
+  assert.equal(migrated.showAnnualReport, false);
   assert.equal(migrate(null), null);
   assert.equal(migrate({ version: 1 }), null);
   advanceMonth(migrated);
