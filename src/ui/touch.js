@@ -27,3 +27,19 @@ export const cameraTouches = (THREE) => ({
   ONE: THREE.TOUCH.PAN,
   TWO: THREE.TOUCH.DOLLY_ROTATE,
 });
+
+// Distinguishes real finger touch from mouse/pen on hybrid Windows devices.
+export function isTouchPointerEvent(e, fallbackTouch = false) {
+  return e?.pointerType ? e.pointerType === 'touch' : Boolean(fallbackTouch);
+}
+
+// Interprets desktop mouse wheel, tilt/thumb wheels, and Windows precision touchpad gestures.
+export function classifyWheel(e = {}) {
+  const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+  const dx = (Number(e.deltaX) || 0) * scale;
+  const dy = (Number(e.deltaY) || 0) * scale;
+  if (e.ctrlKey) return { mode: 'zoom', dx, dy };
+  if (e.shiftKey) return { mode: 'rotate', delta: dx || dy };
+  if (e.altKey || Math.abs(dx) > 0) return { mode: 'pan', dx, dy };
+  return { mode: 'zoom', dx, dy };
+}

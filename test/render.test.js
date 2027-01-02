@@ -185,6 +185,34 @@ test('shrinking the population releases instance slots', () => {
   }
 });
 
+test('every NPC receives job-specific traits, gear, habits, pace, and 3D role appearance', () => {
+  const scene = new THREE.Scene();
+  const agents = new Agents({ scene });
+  const state = createGame('centre');
+  state.buildings.push(
+    building(901, 10, 10, { type: 'clinic' }),
+    building(902, 14, 10, { type: 'police' }),
+    building(903, 18, 10, { type: 'school' }),
+    building(904, 22, 10, { type: 'kiln' }),
+  );
+  agents.sync(state);
+
+  const nurse = agents.villagers.find((v) => v.job === 'Nurse');
+  const cop = agents.villagers.find((v) => v.job === 'Police officer');
+  const brick = agents.villagers.find((v) => v.job === 'Brick maker');
+  const pupil = agents.villagers.find((v) => v.job === 'Pupil');
+
+  assert.ok(nurse && cop && brick && pupil, 'expected Nurse, Police officer, Brick maker, and Pupil roles');
+  assert.notEqual(nurse.variant, cop.variant);
+  assert.notEqual(cop.variant, brick.variant);
+  assert.notEqual(brick.variant, pupil.variant);
+  assert.ok(cop.speedMult > brick.speedMult, 'police officer walks faster than heavy-lifting brick maker');
+  assert.equal(nurse.shift, 'evening');
+  assert.equal(pupil.shift, 'school');
+  assert.ok(nurse.traits.length >= 2 && nurse.gear && nurse.habit && nurse.experience);
+  assert.notEqual(nurse.gear, cop.gear);
+});
+
 test('a fresh game starts with no buildings drawn', () => {
   const scene = new THREE.Scene();
   const batch = new BuildingBatch(scene, 14, 11);
@@ -254,4 +282,52 @@ test('a big load is merged a few chunks at a time', () => {
   while (batch.flush(2));
   assert.equal(batch.dirty.size, 0);
   assert.equal(scene.children.length, batch.chunks.size);
+});
+
+test('agents toggle shadows cleanly and skip paused GPU matrix uploads', () => {
+  const scene = new THREE.Scene();
+  const agents = new Agents({ scene });
+  const state = createGame('village');
+  state.pop = 600;
+  for (let i = 0; i < 6; i++) {
+    state.buildings.push(building(200 + i, i * 6, 12, { type: i % 2 ? 'hut' : 'kraal' }));
+  }
+  agents.sync(state);
+
+  agents.setShadows(false);
+  for (const mesh of agents.people.meshes()) assert.equal(mesh.castShadow, false);
+  for (const mesh of agents.wild.meshes()) assert.equal(mesh.castShadow, false);
+
+  agents.setShadows(true);
+  for (const mesh of agents.people.meshes()) assert.equal(mesh.castShadow, true);
+  for (const mesh of agents.wild.meshes()) assert.equal(mesh.castShadow, true);
+
+  agents.update(1 / 60, 0, 1); // flushes initial dirty pose
+  const before = agents.people.meshes().map((m) => m.instanceMatrix.version);
+  for (let i = 0; i < 10; i++) agents.update(1 / 60, 0, 1);
+  const after = agents.people.meshes().map((m) => m.instanceMatrix.version);
+  assert.deepEqual(after, before, 'paused agent updates must not re-upload unchanged instance matrices');
+});
+
+test('moving a building inside the same chunk relocates its merged mesh', () => {
+  const scene = new THREE.Scene();
+  const batch = new BuildingBatch(scene, 14, 11);
+  const b = building(42, 2, 2);
+  batch.set(b.id, 'hut:0', b, fakeModel(b.id), b.x + 1, b.z + 1);
+  batch.flush();
+
+  const oldRay = new THREE.Raycaster(new THREE.Vector3(3, 40, 3), new THREE.Vector3(0, -1, 0));
+  assert.equal(batch.resolve(oldRay.intersectObjects(batch.targets(), true)[0]), 42);
+
+  // Move inside the exact same 14x11 chunk with the same model key.
+  b.x = 8;
+  b.z = 6;
+  assert.equal(batch.has(b.id, 'hut:0', b), false, 'batch.has must notice coordinate changes within the same chunk');
+  batch.set(b.id, 'hut:0', b, fakeModel(b.id), b.x + 1, b.z + 1);
+  batch.flush();
+
+  const missOld = oldRay.intersectObjects(batch.targets(), true)[0];
+  assert.equal(missOld, undefined, 'old tile must no longer hit moved building mesh');
+  const newRay = new THREE.Raycaster(new THREE.Vector3(9, 40, 7), new THREE.Vector3(0, -1, 0));
+  assert.equal(batch.resolve(newRay.intersectObjects(batch.targets(), true)[0]), 42);
 });

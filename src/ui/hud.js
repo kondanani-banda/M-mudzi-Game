@@ -1,11 +1,12 @@
 // The HUD: top bar, objectives, event log, action menu, inspector and dialogs.
 import {
-  BUILDINGS, CAMPAIGN_STAGES, CATEGORIES, CIVIC, COVERAGE, CROPS, ENERGY, GOODS, LEVIES,
-  MATERIAL_BUILDINGS,
-  MATERIALS, MONTHS, PLOUGH, POLICY_OFFERS, SPECIALTIES,
-  ROAD_DEFS, SEASON_LABEL, SERVICE_GROUPS, TECH, TECH_BRANCHES, TIERS, TRANSPORT, PAVE_COST,
+  BUILDINGS, CAMPAIGN_STAGES, CARAVAN_DEALS, CATEGORIES, CIVIC, COVERAGE, CROPS, DAILY_TASKS, ENERGY,
+  GIFT_BASKETS, GOODS, GREETING_PRESETS, HOMESTEAD_PETS, LEVIES, MATERIAL_BUILDINGS, MATERIALS, MONTHS,
+  ORCHARD_TREES, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SEASON_FESTIVALS, SEASON_LABEL, SERVICE_GROUPS,
+  SHOW_CATEGORIES, SPECIALTIES, TECH, TECH_BRANCHES, TIERS, TRADE_ROUTES, TRANSPORT, PAVE_COST,
   isAuctionOpen, isLean, isRainy,
 } from '../sim/data.js';
+import { BIOMES, isAcrossRiver } from '../sim/map.js';
 import * as sim from '../sim/game.js';
 import { FLAG, ICONS } from './icons.js';
 
@@ -49,6 +50,49 @@ const QUICK = [
   ['community', 'community', 'People'], ['civic', 'star', 'Council'],
 ];
 
+export const GUIDE_STEPS = [
+  {
+    title: 'Welcome to M’mudzi (Year 1)',
+    body: 'You start at the beginning with 240 villagers in planting season. Drag to pan, right-drag or Q/E to rotate, scroll to zoom — tap any field, hut, or person to inspect.',
+    target: () => '#cam',
+    cta: 'Next →',
+  },
+  {
+    title: '1. Plant & Tend Fields',
+    body: 'Maize planted in Nov–Dec feeds your village in April. Open Farms to sow fields, or tap a green field on the map to check crop & soil.',
+    target: (hud) => (hud.simple ? '#quick button[data-arg="farming"]' : '#menu button[data-arg="farming"]'),
+    matchOpen: 'farming',
+    cta: 'Next →',
+  },
+  {
+    title: '2. Clean Water First',
+    body: 'Rope wells run low in the dry season. Open Water to place an Afridev Borehole close to thatched compounds.',
+    target: (hud) => (hud.simple ? '#quick button[data-arg="water"]' : '#menu button[data-arg="water"]'),
+    matchOpen: 'water',
+    cta: 'Next →',
+  },
+  {
+    title: '3. Watch Grain & Homes',
+    body: 'Keep 4+ months of grain in Grain for the Jan–Mar lean season, and build Homes whenever housing fills up.',
+    target: (hud) => (hud.simple ? '#quick button[data-arg="maize"]' : '#menu button[data-arg="maize"]'),
+    matchOpen: 'maize',
+    cta: 'Next →',
+  },
+  {
+    title: '4. Household Taxes & Jobs',
+    body: 'Every villager works a real job, and every household pays monthly taxes by home tier, occupation, and welfare. Open People or Council to inspect households and set levies.',
+    target: (hud) => (hud.simple ? '#quick button[data-arg="civic"]' : '#menu button[data-arg="council"]'),
+    matchOpen: 'civic',
+    cta: 'Next →',
+  },
+  {
+    title: '5. Pace, Hints & Replay',
+    body: 'Pause (Space) or speed up time (1 / 2 / 3), follow the Next: hint above, and tap ? anytime to replay these pointers.',
+    target: () => '#speed',
+    cta: 'Start building ✔',
+  },
+];
+
 // One plain-language "what should I do next?" so a new player never has to
 // interpret sixteen numbers to know what matters this month.
 function nextHint(state) {
@@ -63,7 +107,7 @@ function nextHint(state) {
     return ['Planting season! Sow your fields before December ends.', 'Tap a field to choose a crop · maize feeds, tobacco earns', 'open', 'farming'];
   }
   const goal = sim.milestones(state).find((m) => !m.done);
-  if (goal) return [`Next milestone: ${goal.label}`, `Tier ${state.tier}: ${TIERS[state.tier - 1].name} · tap for all goals`, 'goals', ''];
+  if (goal) return [goal.label, `Tier ${state.tier}: ${TIERS[state.tier - 1].name} · tap for all goals`, 'goals', ''];
   return ['Your village is thriving — keep playing at your own pace.', `Year ${state.year} · ${fmt(sim.score(state))} points · tap for all goals`, 'goals', ''];
 }
 
@@ -168,7 +212,7 @@ const PANELS = {
   tobacco: (s) => ['Tobacco Auction', `<p class="${isAuctionOpen(s.month) ? 'up' : 'down'}">${isAuctionOpen(s.month) ? 'Auction floors are OPEN (April–September).' : 'Auction closed. Private vendors pay only 60%.'}</p>
     ${market(s, 'tobacco')}<p class="dim">Tobacco pays well but drains the soil. Rotate with groundnuts or soya.</p>`],
   groundnuts: (s) => ['Groundnuts & Cash Crops', ['groundnuts', 'soya', 'cotton', 'sunflower'].map((g) => market(s, g)).join('<hr>')],
-  chambo: (s) => ['Chambo & Usipa', `${market(s, 'chambo')}<p class="dim">Build a Fishing Landing beside the river. Fish also tides families over when maize runs out.</p>${buildCard(s, 'fishery')}`],
+  chambo: (s) => ['Chambo & Lakeside Trade', `${market(s, 'chambo')}<p class="dim">Build a Fishing Landing or Lakeside Pier beside the river. Fish also tides families over when maize runs out.</p>${buildCard(s, 'fishery')}${buildCard(s, 'pier')}`],
   transport: (s) => ['Kabaza & Transport', `${upgradeRow(s, 'transport', TRANSPORT, 'transport')}
     <p class="dim">Better transport raises farm-gate prices and copes with rainy-season mud. Current price factor: ${Math.round(TRANSPORT[s.transport].bonus * 100)}%.</p>
     <p class="dim">${s.roads?.length || 0} feeder road tiles built (farm-gate bonus +${Math.min(12, ((s.roads?.length || 0) + (s.bridges?.length || 0) * 2) * 0.2).toFixed(1)}%).</p>
@@ -184,17 +228,82 @@ const PANELS = {
       : btn('fert', 'No vouchers left', { off: true })}
     ${btn('fert', `${sim.BAGS_PER_FIELD} bags commercial — MK ${fmt(sim.BAGS_PER_FIELD * sim.fertiliserPrice(s, false))}`, { arg: `${sim.BAGS_PER_FIELD}:0` })}</div>`];
   },
-  community: (s) => {
+  community: (s, ui = {}) => {
     const l = sim.labour(s);
-    return ['Community & Ganyu Labour', `<div class="row"><span>Workforce</span><b>${l.available} (need ${l.demand})</b></div>
+    const task = DAILY_TASKS.find((t) => t.id === s.dailyTask?.id);
+    const deal = CARAVAN_DEALS.find((d) => d.id === s.caravanDeal?.id);
+    const fest = SEASON_FESTIVALS[s.month];
+    const festDone = Boolean(fest && s.festivalYear === s.year && s.festivalMonth === s.month);
+    const hasPitch = sim.countDone(s, 'pitch') > 0;
+    const cupPlayed = s.lastCupResult?.year === s.year && s.lastCupResult?.month === s.month;
+    const stories = (s.lifeStories || []).slice(0, 6);
+    const gifts = (ui?.incomingGifts || []).filter((g) => !(s.claimedGiftIds || []).includes(g.id));
+    const giftInboxHtml = gifts.length ? `<div class="gift-inbox">
+      <div class="row"><b>Neighbour Welcome Baskets</b><span class="up">${gifts.length} waiting</span></div>
+      ${gifts.slice(0, 5).map((g) => {
+        const gdef = GIFT_BASKETS[g.kind] || GIFT_BASKETS.applause;
+        return `<div class="gift-item">
+          <div><b>${esc(g.fromName || 'Neighbour')}</b> · ${esc(gdef.name)}<br><small class="dim">“${esc(g.message || 'Greetings!')}”</small></div>
+          ${btn('collectGift', 'Collect', { arg: g.id, cls: 'primary' })}
+        </div>`;
+      }).join('')}
+    </div>` : '';
+    const dailyHtml = task || deal ? `<div class="daily-card">
+      ${task ? `<div class="row"><b>Chief’s Daily Task${s.dailyStreak ? ` · ${s.dailyStreak}-day streak` : ''}</b><span class="${s.dailyTask?.claimed ? 'up' : 'good'}">${s.dailyTask?.claimed ? '✔ Claimed' : 'Open today'}</span></div>
+        <p class="dim"><b>${esc(task.title)}</b> — ${esc(task.desc)} (${esc(task.rewardDesc)})</p>
+        ${s.dailyTask?.claimed ? '' : btn('claimDailyTask', task.cta, { cls: 'primary' })}` : ''}
+      ${deal ? `<hr><div class="row"><b>Travelling Caravan</b><span class="${s.caravanDeal?.bought ? 'up' : 'good'}">${s.caravanDeal?.bought ? '✔ Traded' : `MK ${fmt(deal.cost)}`}</span></div>
+        <p class="dim"><b>${esc(deal.title)}</b> — ${esc(deal.desc)} (${esc(deal.rewardDesc)})</p>
+        ${s.caravanDeal?.bought ? '' : btn('buyCaravanDeal', `Trade — MK ${fmt(deal.cost)}`, { off: s.money < deal.cost })}` : ''}
+    </div>` : '';
+    const showEntered = s.lastShowYear === s.year;
+    const showCats = Object.values(SHOW_CATEGORIES).map((c) => btn('enterShow', `${c.name.split(' ')[0]} · MK ${fmt(c.cost)}`, {
+      arg: c.id,
+      off: showEntered || s.money < c.cost,
+    })).join('');
+    const hasHomestead = sim.countDone(s, 'homestead') > 0;
+    const homesteadHtml = hasHomestead
+      ? homesteadSectionHtml(s)
+      : `<div class="tech-card"><div class="row"><b>Chief’s Homestead & Fruit Orchard</b><span class="dim">Tier 1</span></div>
+          <p class="dim">Build your own 3×3 Chief’s compound to plant mango, pawpaw, banana & avocado trees and adopt companion animals.</p>
+          ${buildCard(s, 'homestead')}</div>`;
+    const cultureHtml = `<div class="tech-card">
+      <div class="row"><b>Seasonal Festival</b><span class="${festDone ? 'up' : fest ? 'good' : 'dim'}">${festDone ? '✔ Celebrating!' : fest ? `MK ${fmt(fest.cost)}` : 'Apr · Jul · Nov'}</span></div>
+      <p class="dim">${fest ? `${esc(fest.name)} — ${esc(fest.desc)} (${esc(fest.rewardDesc)})` : 'Major Malawi festivals open in April (Harvest), July (Independence), and November (Rain-Calling).'}</p>
+      ${fest && !festDone ? btn('celebrateFestival', `Celebrate — MK ${fmt(fest.cost)}`, { off: s.money < fest.cost }) : ''}
+      <hr>
+      <div class="row"><b>Annual Harvest & Livestock Show</b><b>${s.showRibbons || 0} ribbon${(s.showRibbons || 0) === 1 ? '' : 's'}</b></div>
+      <p class="dim">${s.lastShowResult ? `Year ${s.lastShowResult.year}: ${esc(s.lastShowResult.ribbon)} in ${esc(s.lastShowResult.entry)} (+MK ${fmt(s.lastShowResult.prize)}).` : 'Enter prize maize, livestock, or village choir once each year for ribbons & cash prizes.'}</p>
+      <div class="buttons">${showCats}</div>
+      <hr>
+      <div class="row"><b>District Football Cup</b><b>${s.cups || 0} troph${(s.cups || 0) === 1 ? 'y' : 'ies'}</b></div>
+      <p class="dim">${s.lastCupResult ? `Last result: ${s.lastCupResult.won ? 'Won' : 'Played'} ${s.lastCupResult.homeGoals}–${s.lastCupResult.awayGoals} vs ${esc(s.lastCupResult.rival)}.` : 'Build a Village Football Pitch to compete against district teams.'}</p>
+      <div class="buttons">${btn('playCupMatch', cupPlayed ? 'Match played this month' : 'Play Cup Match — MK 50k', { off: !hasPitch || cupPlayed || s.money < 50000 })}${btn('gazette', 'Read M’mudzi Times')}</div>
+    </div>`;
+    const landmarkBtns = `<div class="landmark-grid">${['arch', 'baobabseat', 'flowerwalk', 'gazebo'].map((t) => {
+      const def = sim.buildingDef(t);
+      const can = sim.affordability(s, t);
+      return `<button class="act" data-action="place" data-arg="${t}" ${can.ok ? '' : `disabled title="${esc(can.reason)}"`}>${esc(def.name)} · MK ${fmt(def.cost)}</button>`;
+    }).join('')}</div>`;
+    const storyHtml = stories.length
+      ? stories.map((st) => `<div class="story-item"><b>${esc(st.title)}</b><span>${MONTHS[st.month]?.slice(0, 3) || ''} Yr ${st.year} · ${esc(st.detail)}</span></div>`).join('')
+      : '<p class="dim">Personal milestones — promotions, weddings, graduations and homecoming letters — appear as months unfold.</p>';
+    return ['Community & Village Life', `${giftInboxHtml}
+      ${dailyHtml}
+      ${cultureHtml}
+      ${homesteadHtml}
+      <div class="row"><span>Village motto</span><input class="name-input" type="text" maxlength="80" data-action="setMotto" value="${esc(s.motto || 'Warm Heart of the Valley')}" aria-label="Village motto"></div>
+      <h4>Cozy Landmarks</h4>${landmarkBtns}
+      <h4>Villager Life Stories</h4>${storyHtml}<hr>
+      <div class="row"><span>Workforce</span><b>${l.available} (need ${l.demand})</b></div>
       <div class="row"><span>Idle / manual</span><b>${l.idle} idle · ${l.manual} manually assigned</b></div>
-      <p class="dim">Select any building or field to assign workers (+ up to 150% output, − to free hands). "Auto" shares the workforce evenly.</p>
       <div class="row"><span>Homes in service range</span><b>Water ${s.coverage?.water ?? 0}% · Health ${s.coverage?.health ?? 0}% · School ${s.coverage?.education ?? 0}% · Safety ${s.coverage?.security ?? 0}%</b></div>
       <div class="row"><span>Ganyu gangs</span><b>${s.ganyu > 0 ? `${s.ganyu} hired` : s.ganyu < 0 ? `${-s.ganyu} working away` : 'none'}</b></div>
       <div class="buttons">${btn('ganyu', 'Hire 40 (MK 90k/mo)', { arg: 1, off: s.ganyu >= 5 })}${btn('ganyu', 'Send 40 out (+MK 75k/mo)', { arg: -1, off: s.ganyu <= -3 })}</div>
       <p class="dim">Remittances from workers away: MK ${fmt(s.remittances || 0)}/mo · ${s.emigration ? `${fmt(s.emigration)} total emigrants` : 'no one has left yet'}.</p><hr>
-      <h4>Village households</h4><div class="scroll" style="max-height:150px">${(s.families || []).slice(0, 12).map((f) =>
-        `<div class="row"><span>${esc(f.surname)} (${f.members})</span><b>${esc(f.occupation)} · <span class="${f.welfare === 'Well off' ? 'up' : f.welfare === 'Struggling' ? 'down' : 'warn'}">${esc(f.welfare)}</span></b></div>`).join('')}</div><hr>
+      <div class="row"><span>Household taxes collected</span><b>MK ${fmt(s.householdTax || 0)}/mo (${(s.families || []).length} households)</b></div>
+      <h4>Village households <small class="dim">(tap to inspect family)</small></h4><div class="scroll" style="max-height:150px">${(s.families || []).slice(0, 14).map((f) =>
+        `<button class="roster-item" data-action="inspectFamily" data-arg="${esc(f.surname)}"><span><b>${esc(f.surname)}</b> (${f.members}) · ${esc(f.occupation)}</span><b>MK ${fmt(f.tax || 0)}/mo · <span class="${f.welfare === 'Well off' ? 'up' : f.welfare === 'Struggling' ? 'down' : 'warn'}">${esc(f.welfare)}</span></b></button>`).join('')}</div><hr>
       ${btn('drive', 'Health & immunisation drive — MK 150,000', { off: s.drive > 0 })}${btn('upgradeAllHomes', 'Upgrade all ready homes')}<hr>${upgradeRow(s, 'plough', PLOUGH, 'plough')}`];
   },
   irrigation: (s) => ['Irrigation (Ulimi wothirira)', `<p>Treadle pumps and canals give every field a second, dry-season <i>dimba</i> harvest in September and shield crops from dry spells.</p>
@@ -253,11 +362,22 @@ PANELS.council = (s) => {
     <span class="dim">MK ${fmt(o.cost)} to start · MK ${fmt(o.upkeep)}/month</span></p>
     ${s.policies[key] ? '<p class="up">✔ Running</p>'
       : btn('policy', `Launch ${o.name} — MK ${fmt(o.cost)}`, { arg: key, off: s.money < o.cost || o.tier > s.tier })}<hr>`).join('');
-  return ['Village Council', `<p class="dim">Set taxes and fund shared services. Larger levies fill the treasury but make people unhappy.</p>
+  const routes = Object.entries(TRADE_ROUTES).map(([key, r]) => {
+    const active = (s.tradeRoutes || []).includes(key);
+    const locked = r.tier > s.tier || (r.needs && !sim.countDone(s, r.needs));
+    const needLabel = r.needs ? `Needs ${BUILDINGS[r.needs]?.name || r.needs}` : `Tier ${r.tier}`;
+    return `<div class="tech-card"><div class="row"><b>${esc(r.name)}</b><span class="${active ? 'up' : locked ? 'dim' : 'good'}">${active ? '✔ Active route' : `Tier ${r.tier}`}</span></div>
+      <p class="dim">${esc(r.desc)}</p>
+      <div class="row"><span>+MK ${fmt(r.income)}/mo · +${Math.round(r.bonus * 100)}% ${esc(GOODS[r.good]?.name || r.good)}</span><b>MK ${fmt(r.cost)}</b></div>
+      ${active ? '' : btn('tradeRoute', locked ? needLabel : `Open route — MK ${fmt(r.cost)}`, { arg: key, off: locked || s.money < r.cost })}</div>`;
+  }).join('');
+  return ['Village Council', `<p class="dim">Set taxes and fund shared services. Every household pays monthly taxes scaled by home tier, job, welfare, and council levy.</p>
     <div class="row"><span>Season outlook</span><b>${s.outlook}</b></div>
     <div class="row"><span>Score</span><b>${fmt(sim.score(s))}</b></div>
+    <div class="row"><span>Household taxes</span><b>MK ${fmt(s.householdTax || 0)}/mo (${(s.families || []).length} households)</b></div>
     <div class="row"><span>Market levy</span><b>${LEVIES[levy].name}</b></div>
     <div class="buttons">${LEVIES.map((l, i) => btn('levy', l.name, { arg: i, off: i === levy, cls: i === levy ? 'on' : '' })).join('')}</div><hr>
+    <h4>District Trade Routes</h4>${routes}<hr>
     ${offers}`];
 };
 
@@ -300,11 +420,16 @@ PANELS.civic = (s) => {
     <h4>Council campaigns</h4>${campaigns}`];
 };
 
-PANELS.materials = (s) => ['Materials Chain', `<p class="dim">Poles and thatch are cut from your woodland (2/month, +4 per woodlot); a Brick Kiln fires bricks from firewood; a Cement Works turns bricks into cement; an Iron Sheet Workshop turns cement into roofing sheets. Every building requires its materials up front, and cancelling construction returns them.</p>
-  <div class="row"><span>Poles & Thatch</span><b>${fmt(s.materials.poles)}</b></div>
-  <div class="row"><span>Kiln Bricks</span><b>${fmt(s.bricks)}</b></div>
-  <div class="row"><span>Cement</span><b>${fmt(s.materials.cement)}</b></div>
-  <div class="row"><span>Iron Sheets</span><b>${fmt(s.materials.iron)}</b></div>
+PANELS.materials = (s) => ['Materials & Supply Chain', `<p class="dim">Poles and thatch feed your woodland and huts; a Brick Kiln fires bricks; Cement Works turns bricks into cement; an Iron Sheet Workshop rolls roofing sheets.</p>
+  <div class="chain-flow">
+    <div class="chain-node"><small>1. Woodland</small><b>${fmt(s.materials.poles)}</b><span>Poles/Thatch</span></div>
+    <span class="chain-arrow">→</span>
+    <div class="chain-node"><small>2. Brick Kiln</small><b>${fmt(s.bricks)}</b><span>Bricks</span></div>
+    <span class="chain-arrow">→</span>
+    <div class="chain-node"><small>3. Cement Works</small><b>${fmt(s.materials.cement)}</b><span>Cement</span></div>
+    <span class="chain-arrow">→</span>
+    <div class="chain-node"><small>4. Iron Sheets</small><b>${fmt(s.materials.iron)}</b><span>Sheets</span></div>
+  </div>
   <div class="row"><span>Woodland cover</span><b>${Math.round(s.forest)}%</b></div>
   <div class="row"><span>Construction gang</span><b>${sim.labour(s).idle} idle hands · ratio ${Math.round(sim.labour(s).ratio * 100)}%</b></div>
   <hr><div class="cards">${Object.keys(MATERIAL_BUILDINGS).map((t) => buildCard(s, t)).join('')}</div>`];
@@ -327,17 +452,67 @@ function coverageInfo(state, b) {
   return `<div class="row"><span>Service radius:</span><b>${r} tiles · ${state.coverage?.[group] ?? 0}% of homes</b></div>`;
 }
 
+function homesteadSectionHtml(state) {
+  const orchard = state.orchard || [];
+  const pets = state.pets || [];
+  const treeList = orchard.length
+    ? orchard.map((t) => ORCHARD_TREES[t.kind]?.name || t.kind).join(' · ')
+    : 'No fruit trees planted yet';
+  const treeBtns = Object.entries(ORCHARD_TREES).map(([k, t]) =>
+    btn('plantTree', `${t.name.split(' ')[0]} · MK ${fmt(t.cost)}`, {
+      arg: k,
+      off: orchard.length >= 6 || state.money < t.cost,
+    })).join('');
+  const petList = pets.length
+    ? pets.map((p) => HOMESTEAD_PETS[p]?.name || p).join(' · ')
+    : 'No animals in the courtyard yet';
+  const petBtns = Object.entries(HOMESTEAD_PETS).map(([k, p]) =>
+    btn('adoptPet', pets.includes(k) ? `✔ ${p.name.split(' ')[0]}` : `${p.name.split(' ')[0]} · MK ${fmt(p.cost)}`, {
+      arg: k,
+      off: pets.includes(k) || state.money < p.cost,
+      cls: pets.includes(k) ? 'on' : '',
+    })).join('');
+  return `<div class="tech-card">
+    <div class="row"><b>Courtyard Fruit Orchard</b><b>${orchard.length} / 6 trees</b></div>
+    <p class="dim">${esc(treeList)}</p>
+    <div class="orchard-grid">${treeBtns}</div>
+    <hr>
+    <div class="row"><b>Courtyard Companion Animals</b><b>${pets.length} / 3</b></div>
+    <p class="dim">${esc(petList)}</p>
+    <div class="buttons">${petBtns}</div>
+  </div>`;
+}
+
 function inspector(state, selection) {
   if (selection.villager) {
     const v = selection.villager;
     const f = v.family;
-    return [v.name, `<div class="row"><span>Age</span><b>${v.age}</b></div>
-      ${v.job ? `<div class="row"><span>Job</span><b>${esc(v.job)}</b></div>` : ''}
+    const shiftLabel = { dawn: 'Early dawn shift', evening: 'Day & evening duty', school: 'School hours', standard: 'Daytime shift' }[v.shift];
+    const fav = sim.favorForVillager(v.job || 'Farmer');
+    const usedFavors = state.favorsThisMonth || 0;
+    const remainingFavors = Math.max(0, 3 - usedFavors);
+    const quote = state.hunger > 0.1 ? 'We are trusting the granary to pull us through.'
+      : (state.happiness || 60) >= 72 ? 'What a peaceful week in the village!'
+        : 'Every pair of hands makes the compound stronger.';
+    return [v.name, `<p class="dim">“Zikomo Mfumu! ${quote}”</p>
+      <div class="row"><span>Age</span><b>${v.age}</b></div>
+      ${v.job ? `<div class="row"><span>Job</span><b>${esc(v.job)}${v.experience ? ` · ${esc(v.experience)}` : ''}</b></div>` : ''}
       ${v.workplaceName ? `<div class="row"><span>Workplace</span><b>${esc(v.workplaceName)}</b></div>` : ''}
       <div class="row"><span>Doing</span><b>${esc(v.activity)}</b></div>
+      ${v.traits?.length ? `<div class="row"><span>Character</span><b>${esc(v.traits.join(' · '))}</b></div>` : ''}
+      ${v.gear ? `<div class="row"><span>Gear & attire</span><b>${esc(v.gear)}</b></div>` : ''}
+      ${v.habit ? `<div class="row"><span>Daily habit</span><b>${esc(v.habit)}</b></div>` : ''}
+      ${shiftLabel ? `<div class="row"><span>Schedule</span><b>${shiftLabel}</b></div>` : ''}
       ${f ? `<div class="row"><span>Household</span><b>${esc(f.surname)} family (${f.members})</b></div>
+      <div class="row"><span>Household tax</span><b>MK ${fmt(f.tax || 0)}/mo</b></div>
       <div class="row"><span>Welfare</span><b>${esc(f.welfare)}</b></div>` : ''}
-      <div class="row"><span>Mood</span><b>${state.happiness >= 70 ? 'Content' : state.happiness >= 50 ? 'Getting by' : 'Struggling'}</b></div>`];
+      <div class="row"><span>Mood</span><b>${state.happiness >= 70 ? 'Content' : state.happiness >= 50 ? 'Getting by' : 'Struggling'}</b></div>
+      <div class="favor-card">
+        <div class="row"><b>${esc(fav.title)}</b><span class="${remainingFavors > 0 ? 'up' : 'dim'}">${remainingFavors}/3 left this mo</span></div>
+        <p class="dim">${esc(fav.prompt)}<br><b>Reward:</b> ${esc(fav.rewardDesc)}</p>
+        ${btn('favor', remainingFavors > 0 ? fav.cta : 'Neighbours rested (next month)', { arg: `${fav.id}:${v.name}`, off: remainingFavors <= 0, cls: remainingFavors > 0 ? 'primary' : '' })}
+      </div>
+      <div class="buttons">${btn('locateVillager', 'Follow ▸', { arg: v.name })}${f ? btn('inspectFamily', `${esc(f.surname)} family`, { arg: f.surname }) : ''}</div>`];
   }
   const b = state.buildings.find((x) => x.id === selection.id);
   if (!b) return null;
@@ -351,9 +526,26 @@ function inspector(state, selection) {
     const noFuel = b.type === 'chigayo' && !state.power && state.fuel <= 0;
     body += row('Status', noFuel ? 'Out of fuel' : 'Operational', noFuel ? 'down' : 'up');
     body += staffControls(state, b) + coverageInfo(state, b);
+    if (b.type === 'homestead') body += homesteadSectionHtml(state);
     if (b.type === 'chigayo') body += row('Milling Capacity', '850kg/day') + row('Fuel', state.power ? 'Solar grid' : `${fmt(state.fuel)} L diesel`);
+    if (b.type === 'pitch') {
+      const cupPlayed = state.lastCupResult?.year === state.year && state.lastCupResult?.month === state.month;
+      body += row('Matches', state.matchActive > 0 ? 'Match festival underway!' : 'Afternoon kickabouts (15:00–18:00)', state.matchActive > 0 ? 'up' : '');
+      body += row('District Cup trophies', `${state.cups || 0}`, (state.cups || 0) > 0 ? 'up' : '');
+      body += `<div class="buttons">${btn('playMatch', state.matchActive > 0 ? 'Match live now' : 'Friendly match — MK 40k', { off: state.matchActive > 0 || state.money < 40000 })}${btn('playCupMatch', cupPlayed ? 'Cup played this mo' : 'District Cup — MK 50k', { off: cupPlayed || state.money < 50000 })}</div>`;
+    }
     if (d.income) body += row('Profit', `MK ${fmt((b.profit ?? d.income) / 4)}/week`, 'up');
-    if (d.housing) body += row('Residents', `up to ${d.housing}`);
+    if (d.housing) {
+      body += row('Residents', `up to ${d.housing}`);
+      const residents = (state.families || []).filter((f) => f.homeId === b.id);
+      if (residents.length) {
+        const names = residents.slice(0, 3).map((f) =>
+          `<button class="hint-go" data-action="inspectFamily" data-arg="${esc(f.surname)}">${esc(f.surname)}</button>`).join(', ');
+        const taxSum = residents.reduce((sum, f) => sum + (f.tax || 0), 0);
+        body += row('Households', `${residents.length} (${names}${residents.length > 3 ? '…' : ''})`);
+        body += row('Household tax', `MK ${fmt(taxSum)}/mo`, 'up');
+      }
+    }
     if (b.type === 'monument') body += row('Heritage Victory', `${state.monumentAge || 0}/12 months standing`, (state.monumentAge || 0) >= 12 ? 'up' : '');
     if (d.water) body += row('Serves', `${d.water} people`);
     if (d.storage) body += row('Capacity', `${fmt(d.storage)} kg`);
@@ -361,9 +553,11 @@ function inspector(state, selection) {
   if (b.type === 'field') {
     const crop = CROPS[b.crop];
     const locked = (b.planted && !sim.isPlantingWindow(state.month)) || b.fallow;
+    const across = isAcrossRiver(state.biome, b.x, b.z, state.mapSeed);
     body += row('Crop', b.fallow ? 'Resting (fallow)' : b.planted ? `${Math.round(b.growth * 100)}% grown` : 'Fallow')
       + row('Harvest', b.fallow ? '—' : MONTHS[b.offSeason && b.planted ? 8 : crop.harvest])
       + row('Field soil', `${Math.round(b.soil ?? state.soil)}% ${(b.soil ?? state.soil) >= 65 ? '<span class="up">high</span>' : (b.soil ?? state.soil) < 40 ? '<span class="down">poor</span>' : ''}`)
+      + (across ? row('Riverbank bonus', '+15% fertile bank', 'up') : '')
       + (b.lastCrop && b.lastCrop !== b.crop ? row('Last crop', `${CROPS[b.lastCrop].name} → rotation bonus`) : '')
       + row('Fertilizer', b.fallow ? 'Paused' : b.fertilised ? 'Applied' : b.fertilise ? 'Planned' : 'None')
       + `<label>Plant <select data-action="crop" data-arg="${b.id}" ${locked ? 'disabled' : ''}>${Object.entries(CROPS).map(([k, c]) => `<option value="${k}" ${k === b.crop ? 'selected' : ''}>${c.name}</option>`).join('')}</select></label>`
@@ -395,19 +589,20 @@ export class HUD {
     this.root = root;
     this.handlers = handlers;
     this.open = null;
+    this.modalKind = null;
     this.cache = new Map();
     this.simple = stored('mmudzi-simple', '1') === '1';
     root.innerHTML = `
       <header id="top">
         <div id="stats"></div>
-        <div class="corner"><button data-action="zen" title="Photo / Zen mode (H)" aria-label="Toggle Photo mode"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg></button><button data-action="help" title="How to play">?</button><button data-action="mute" title="Toggle sound" id="mute">${ICONS.soundOn}</button><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="log" title="Chronicle">${ICONS.chat}</button><button data-action="menu" title="Settings & Saves">${ICONS.gear}</button></div>
+        <div class="corner"><button id="auth-btn" class="auth-link" data-action="googleAuth" title="Google Sign-In & Cloud Saves">Sign in</button><button data-action="gazette" id="gazette-btn" title="M’mudzi Times Gazette">${ICONS.news}</button><button data-action="cycleSky" id="sky-btn" title="Sky lighting: Auto">${ICONS.sky}</button><button data-action="cycleRadio" id="radio-btn" title="Village Radio: Off">${ICONS.music}</button><button data-action="ledger" title="Village Ledger">${ICONS.chart}</button><button data-action="mute" title="Toggle sound" id="mute">${ICONS.soundOn}</button><button data-action="fullscreen" title="Enter fullscreen (F)" id="fullscreen-btn" aria-label="Toggle fullscreen">${ICONS.fullscreenEnter}</button><button data-action="menu" title="Menu, Chronicle & Settings">${ICONS.gear}</button></div>
         <div id="seasonbar"></div>
       </header>
       <div id="speed">
         <button data-action="speed" data-arg="0" title="Pause (Space)">${ICONS.pause}</button>
-        <button data-action="speed" data-arg="1" title="Play (1)">${ICONS.play}</button>
-        <button data-action="speed" data-arg="3" title="Fast (2)">${ICONS.fast}</button>
-        <button data-action="speed" data-arg="8" title="Fastest (3)">${ICONS.faster}</button>
+        <button data-action="speed" data-arg="1" title="Play — 1x (1 real day per month) (1)">${ICONS.play}</button>
+        <button data-action="speed" data-arg="3" title="Fast — 3x (8 hours per month) (2)">${ICONS.fast}</button>
+        <button data-action="speed" data-arg="8" title="Fastest — 8x (3 hours per month) (3)">${ICONS.faster}</button>
         <span id="monthbar"><i></i></span>
       </div>
       <div id="cam">
@@ -434,6 +629,7 @@ export class HUD {
       <section id="panel" class="box" hidden></section>
       <section id="inspect" class="box" hidden></section>
       <div id="placement" hidden></div>
+      <div id="visiting-banner" hidden></div>
       <div id="tip" hidden></div>
       <nav id="menu">${MENU.map((g) => `<div class="group"><h4>${g.title || '&nbsp;'}</h4><div>${g.items.map(([id, icon, label]) =>
         `<button data-action="open" data-arg="${id}">${ICONS[icon]}<span>${label}</span></button>`).join('')}</div></div>`).join('')}</nav>
@@ -442,11 +638,12 @@ export class HUD {
         <button data-action="goals">${ICONS.star}<span>Goals</span></button>
         <button data-action="mode" data-arg="full" class="more">▾<span>More</span></button></nav>
       <input id="import" type="file" accept="application/json,.json" hidden>
+      <aside id="guide" class="box" hidden></aside>
       <div id="modal" hidden></div>`;
     root.addEventListener('click', (e) => {
       this.handlers.unlock?.();
       const el = e.target.closest('[data-action]');
-      if (el && el.tagName !== 'SELECT' && !el.disabled) this.handlers.action(el.dataset.action, el.dataset.arg);
+      if (el && el.tagName !== 'SELECT' && el.tagName !== 'INPUT' && !el.disabled) this.handlers.action(el.dataset.action, el.dataset.arg);
     });
     root.addEventListener('change', (e) => {
       if (e.target.dataset.action === 'crop') {
@@ -454,6 +651,8 @@ export class HUD {
         e.target.blur();
       } else if (e.target.dataset.action === 'rename') {
         this.handlers.action('rename', e.target.value);
+      } else if (e.target.dataset.action === 'setMotto') {
+        this.handlers.action('setMotto', e.target.value);
       }
     });
     this.setMuted(stored('mmudzi-muted', '0') === '1');
@@ -489,6 +688,46 @@ export class HUD {
   setMuted(muted) {
     this.$('#mute').innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
     this.$('#mute').title = muted ? 'Unmute sound' : 'Mute sound';
+  }
+
+  setFullscreen(active) {
+    const el = this.$('#fullscreen-btn');
+    if (!el) return;
+    el.innerHTML = active ? ICONS.fullscreenExit : ICONS.fullscreenEnter;
+    el.title = active ? 'Exit fullscreen (F)' : 'Enter fullscreen (F)';
+    el.classList?.toggle?.('on', Boolean(active));
+  }
+
+  setSky(mode = 'auto') {
+    const el = this.$('#sky-btn');
+    if (!el) return;
+    const labels = { auto: 'Auto cycle', dawn: 'Golden dawn', noon: 'Bright noon', sunset: 'Warm sunset', night: 'Starry night market' };
+    el.title = `Sky: ${labels[mode] || 'Auto'} · tap to switch`;
+    el.classList?.toggle?.('on', mode !== 'auto');
+  }
+
+  setRadio(mode = 'off') {
+    const el = this.$('#radio-btn');
+    if (!el) return;
+    const labels = { off: 'Off', mbira: 'Mbira thumb piano', guitar: 'Acoustic guitar', rain_roof: 'Tin-roof rain' };
+    el.title = `Village Radio: ${labels[mode] || 'Off'} · tap to cycle`;
+    el.classList?.toggle?.('on', mode !== 'off');
+  }
+
+  setUser(user) {
+    this.user = user || null;
+    const el = this.$('#auth-btn');
+    if (!el) return;
+    if (this.user) {
+      const label = String(this.user.displayName || this.user.email || 'Account').split(/\s|@/)[0].slice(0, 12);
+      el.innerHTML = esc(label);
+      el.title = `Signed in as ${this.user.email || this.user.displayName || 'Google user'} · Click for Cloud Saves`;
+      el.classList?.toggle?.('signed', true);
+    } else {
+      el.innerHTML = 'Sign in';
+      el.title = 'Sign in with Google to save your village to the cloud';
+      el.classList?.toggle?.('signed', false);
+    }
   }
 
   $(sel) { return this.root.querySelector(sel); }
@@ -530,18 +769,22 @@ export class HUD {
     // Full mode or in the Ledger, so a casual player isn't staring at a dashboard.
     const stat = (icon, value, title, advanced = false) =>
       `<div class="stat${advanced ? ' advanced' : ''}" title="${title}">${ICONS[icon]}<span>${value}</span></div>`;
-    const delta = state.popDelta >= 0 ? `<span class="up">(+${state.popDelta})</span>` : `<span class="down">(${state.popDelta})</span>`;
+    const delta = state.popDelta > 0 ? ` <span class="up">(+${state.popDelta})</span>`
+      : state.popDelta < 0 ? ` <span class="down">(${state.popDelta})</span>` : '';
     const l = sim.labour(state);
     const runway = sim.grainRunway(state);
     const runwayTone = runway.months < 2 ? 'down' : runway.months < 4 ? 'warn' : 'up';
+    const dayOfMonth = Math.min(30, Math.floor(Math.max(0, Math.min(0.9999, ui.monthProgress ?? state.monthProgress ?? 0)) * 30) + 1);
+    const netRate = state.lastIncome - state.lastUpkeep;
     const statsChanged = this.set('#stats', [
-      stat('calendar', `Year ${state.year}, ${MONTHS[state.month]} (${SEASON_LABEL[state.month]})`, 'Game calendar'),
-      stat('people', `${fmt(state.pop)} ${delta}`, `Population · workforce ${l.available}, ${l.demand} jobs · housing ${state.housing}`),
-      stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`, `Balance · last month +MK ${fmt(state.lastIncome)} / −MK ${fmt(state.lastUpkeep)}`),
-      stat('chart', `<span class="${state.lastIncome - state.lastUpkeep >= 0 ? 'up' : 'down'}">${state.lastIncome - state.lastUpkeep >= 0 ? '+' : '−'}${money(Math.abs(state.lastIncome - state.lastUpkeep))}/mo</span>`,
-        `Monthly rate: +MK ${fmt(state.lastIncome)} income, −MK ${fmt(state.lastUpkeep)} upkeep & interest`),
-      stat('maize', `${fmt(state.stock.maize)} kg`, `Maize reserves (total store ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg)`),
-      stat('hourglass', `<span class="${runwayTone}">${runway.months} mo</span>`, `Grain runway: ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
+      stat('calendar', `${MONTHS[state.month]} Yr ${state.year} · Day ${dayOfMonth}`,
+        `Year ${state.year}, ${MONTHS[state.month]} · Day ${dayOfMonth}/30 (${SEASON_LABEL[state.month]}) · 1 real day = 1 month at 1x`),
+      stat('people', `${fmt(state.pop)}${delta}`, `Population · workforce ${l.available}, ${l.demand} jobs · housing ${state.housing}`),
+      stat('money', `${money(state.money)}${state.debt ? ` <span class="down" title="Loan">−${money(state.debt)}</span>` : ''}`,
+        `Balance · ${netRate >= 0 ? '+' : '−'}MK ${fmt(Math.abs(netRate))}/mo (+MK ${fmt(state.lastIncome)} income, −MK ${fmt(state.lastUpkeep)} upkeep)`),
+      `<div class="stat stat-rate" title="Monthly rate: +MK ${fmt(state.lastIncome)} income, −MK ${fmt(state.lastUpkeep)} upkeep & interest">${ICONS.chart}<span><span class="${netRate >= 0 ? 'up' : 'down'}">${netRate >= 0 ? '+' : '−'}${money(Math.abs(netRate))}/mo</span></span></div>`,
+      stat('maize', `${fmt(state.stock.maize)} kg · <span class="${runwayTone}">${runway.months} mo</span>`,
+        `Maize reserves (total ${fmt(sim.stockTotal(state))} / ${fmt(state.storage)} kg) · ${runway.months} months at ${fmt(runway.draw)} kg/mo · ${runway.planted ? `harvest in ${runway.toHarvest} mo` : 'no crops planted'}`),
       stat('water', `${state.water}%`, `Clean water access · ${state.coverage?.water ?? 0}% of homes within a borehole/well radius`, true),
       stat('tech', `${state.tech?.length || 0}`, state.research ? `Studying ${TECH[state.research.key].name} (${state.research.months} mo)` : 'Fields of study completed', true),
       stat('sprout', `${Math.round(state.soil)}%`, 'Soil fertility', true),
@@ -566,15 +809,18 @@ export class HUD {
     const allGoals = state.won ? `<b>${state.wonderVictory ? 'Heritage Victory!' : 'Victory!'}</b> ${fmt(sim.score(state))} pts · sandbox mode<small>${state.achievements.length}/${sim.ACHIEVEMENTS.length} achievements · Year ${state.year}</small>`
       : stage ? `<b>${stage.title}</b> — ${stage.desc}<small>Campaign act ${state.campaign + 1}/${CAMPAIGN_STAGES.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}</small>`
         : `<b>Objective:</b> ${goals.slice(0, 2).map((m) => m.label).join('<i>|</i>')}<small>Tier ${state.tier}: ${TIERS[state.tier - 1].name} · ${TIERS[state.tier - 1].milestones.length - goals.length}/${TIERS[state.tier - 1].milestones.length}${mon ? ` · Tower stands ${state.monumentAge}/12 mo` : ''}${state.relaxed ? ' · Relaxed' : ''}${state.difficulty !== 'normal' ? ` · ${state.difficulty}` : ''}</small>`;
+    const stewardChip = `<button class="steward-chip${state.autoSteward ? ' on' : ''}" data-action="toggleSteward" title="Toggle Auto-Steward automatic helper">${state.autoSteward ? 'Auto-Steward: On' : 'Auto-Steward'}</button>`;
     if (this.simple && !state.won && !stage) {
       const [text, sub, action, arg] = nextHint(state);
-      this.set('#objective', `<b>Next:</b> ${esc(text)}<small>${esc(sub)} <button class="hint-go" data-action="${action}" data-arg="${arg}">Go ▸</button></small>`);
+      this.set('#objective', `<b>Next:</b> ${esc(text)}<small>${esc(sub)} <button class="hint-go" data-action="${action}" data-arg="${arg}">Go ▸</button> <button class="hint-go hint-fix" data-action="stewardFix" title="Auto-resolve one urgent task">Fix it ✨</button> ${stewardChip}</small>`);
     } else {
-      this.set('#objective', `${allGoals}<small><button class="hint-go" data-action="goals">All goals ▸</button></small>`);
+      this.set('#objective', `${allGoals}<small><button class="hint-go" data-action="goals">All goals ▸</button> ${stewardChip}</small>`);
     }
 
     const alerts = [];
     const add = (icon, text, tone, action = 'open', arg = '') => alerts.push(`<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${esc(text)}</span></button>`);
+    const petition = state.pendingPetition ? sim.PETITION_EVENTS.find((p) => p.id === state.pendingPetition) : null;
+    if (petition) add('chat', `Petition: ${petition.title}`, 'info', 'openPetition');
     if (state.hunger > 0.05) add('food', 'Njala! Buy maize now', 'bad', 'open', 'maize');
     else if (runway.months <= 2) add('hourglass', `Grain for only ${runway.months} months`, 'bad', 'open', 'maize');
     else if (runway.months <= 4 || state.stock.maize < state.pop * 6) add('food', 'Grain stores running low', 'warn', 'open', 'maize');
@@ -603,8 +849,16 @@ export class HUD {
     if (state.forest < 35 && !isRainy(state.month) && (state.herd.cattle + state.herd.goats) > 0) {
       add('farm', 'Livestock need fodder', 'warn', 'open', 'livestock');
     }
-    if (state.month === 3) add('star', 'Harvest Festival · Bunting up at the market!', 'good', 'open', 'groundnuts');
-    if (state.month === 6) add('star', 'Market Day · Celebrations across the village!', 'good', 'open', 'tobacco');
+    if (state.matchActive > 0) add('star', 'Football match festival live at the pitch!', 'good', 'open', 'community');
+    const todayTask = DAILY_TASKS.find((t) => t.id === state.dailyTask?.id);
+    if (todayTask && !state.dailyTask?.claimed) add('star', `Today: ${todayTask.title}`, 'good', 'open', 'community');
+    const todayDeal = CARAVAN_DEALS.find((d) => d.id === state.caravanDeal?.id);
+    if (todayDeal && !state.caravanDeal?.bought) add('money', `Caravan: ${todayDeal.title}`, 'info', 'open', 'community');
+    const curFest = SEASON_FESTIVALS[state.month];
+    const festOpen = curFest && !(state.festivalYear === state.year && state.festivalMonth === state.month);
+    if (festOpen) add('star', `Celebrate ${curFest.name}!`, 'good', 'open', 'community');
+    else if (state.month === 3) add('star', 'Harvest Festival · Bunting up at the market!', 'good', 'open', 'groundnuts');
+    else if (state.month === 6) add('star', 'Market Day · Celebrations across the village!', 'good', 'open', 'tobacco');
     const readyHomes = state.buildings.filter((b) => (b.type === 'hut' || b.type === 'brickhouse')
       && b.progress >= 1 && sim.homeStatus(state, b)?.upgradeReady);
     if (readyHomes.length >= 2) add('house', `${readyHomes.length} homes ready — upgrade all`, 'good', 'upgradeAllHomes');
@@ -612,22 +866,42 @@ export class HUD {
     const simpleAlerts = [];
     const simpleAdd = (icon, text, tone, action, arg = '') => simpleAlerts.push(
       `<button class="alert ${tone}" data-action="${action}" data-arg="${arg}">${ICONS[icon]}<span>${esc(text)}</span></button>`);
+    if (petition) simpleAdd('chat', `Petition: ${petition.title}`, 'info', 'openPetition');
     if (state.hunger > 0.05) simpleAdd('food', 'Njala — families are hungry, buy maize', 'bad', 'open', 'maize');
     else if (runway.months <= 2) simpleAdd('hourglass', `Only ${runway.months} months of grain left`, 'bad', 'open', 'maize');
     if (state.armyworm) simpleAdd('bug', 'Fall armyworm — spray the fields', 'bad', 'spray');
     else if (broken.length) simpleAdd('water', `${broken.length} pump${broken.length > 1 ? 's' : ''} broken — tap to repair`, 'warn', 'open', 'works');
-    else if (state.month === 3) simpleAdd('star', 'Harvest Festival — market celebrating!', 'good', 'open', 'groundnuts');
-    else if (state.month === 6) simpleAdd('star', 'Market Day — celebrations across town!', 'good', 'open', 'tobacco');
+    else if (state.matchActive > 0) simpleAdd('star', 'Football match festival underway!', 'good', 'open', 'community');
+    else if (festOpen) simpleAdd('star', `${curFest.name} — tap to celebrate`, 'good', 'open', 'community');
     else if (readyHomes.length >= 2) simpleAdd('house', `${readyHomes.length} homes ready to upgrade`, 'good', 'upgradeAllHomes');
     else if (state.stock.tobacco > 0 && isAuctionOpen(state.month)) simpleAdd('tobacco', 'Tobacco auction is open — good time to sell', 'good', 'open', 'tobacco');
     else if (state.pop >= state.housing) simpleAdd('house', 'Housing is full — build compounds', 'warn', 'open', 'housing');
+    else if (todayTask && !state.dailyTask?.claimed) simpleAdd('star', `Daily visitor: ${todayTask.title}`, 'good', 'open', 'community');
+    const incomingCount = (ui.incomingGifts || []).filter((g) => !(state.claimedGiftIds || []).includes(g.id)).length;
+    if (incomingCount > 0) {
+      add('gift', `${incomingCount} neighbour welcome basket${incomingCount > 1 ? 's' : ''} waiting`, 'good', 'open', 'community');
+      if (simpleAlerts.length < 2) simpleAdd('gift', `${incomingCount} neighbour gift${incomingCount > 1 ? 's' : ''} waiting`, 'good', 'open', 'community');
+    }
     this.set('#alerts', (this.simple ? simpleAlerts.slice(0, 2) : alerts.slice(0, 6)).join(''));
+
+    const visitEl = this.$('#visiting-banner');
+    if (visitEl) {
+      visitEl.hidden = !ui.visiting;
+      if (ui.visiting) {
+        const guestCount = Array.isArray(ui.visitingGifts) ? ui.visitingGifts.length : 0;
+        this.set('#visiting-banner', `<span>Visiting <b>${esc(ui.visiting.name || state.name)}</b> by ${esc(ui.visiting.creatorName || 'Neighbour')}${ui.visiting.motto ? ` — “${esc(ui.visiting.motto)}”` : ''}${guestCount ? ` · ${guestCount} guestbook notes` : ''}</span>
+          ${btn('sendGift', 'Applaud ❤️', { arg: 'applause' })}
+          ${btn('openGiftModal', 'Send Basket', { cls: 'primary' })}
+          ${btn('postcard', 'Postcard')}
+          ${btn('returnHome', 'Return home')}`);
+      }
+    }
 
     const panel = this.$('#panel');
     if (this.open && !PANELS[this.open]) this.open = null; // unknown panel id: never crash the HUD
     panel.hidden = !this.open;
     if (this.open) {
-      const [title, body] = PANELS[this.open](state);
+      const [title, body] = PANELS[this.open](state, ui);
       this.set('#panel', `<h3>${title}<button class="x" data-action="closePanel">✕</button></h3><div class="scroll">${body}</div>`);
     }
     for (const el of this.buttons.menu) el.classList.toggle('on', el.dataset.arg === this.open);
@@ -674,12 +948,49 @@ export class HUD {
         ${!ui.moving ? `<button class="act ${ui.keepPlacing ? 'on' : ''}" data-action="keepPlacing">${ui.keepPlacing ? '✔ ' : ''}Keep placing</button>` : ''}
         <button class="act cancel" data-action="cancelMode">Cancel</button>`);
     }
-    if (this.monthBar) this.monthBar.style.width = `${Math.round(ui.monthProgress * 100)}%`;
+    if (this.monthBar) this.monthBar.style.width = `${Math.max(0, Math.min(100, (ui.monthProgress || 0) * 100)).toFixed(2)}%`;
+
+    const guideEl = this.$('#guide');
+    if (guideEl) {
+      const idx = ui.guideStep;
+      const modalOpen = this.$('#modal')?.hidden === false;
+      const showGuide = idx != null && idx >= 0 && idx < GUIDE_STEPS.length && !ui.zen && !modalOpen;
+      guideEl.hidden = !showGuide;
+      this.setGuideHighlight(showGuide ? GUIDE_STEPS[idx].target(this) : null);
+      if (showGuide) {
+        const g = GUIDE_STEPS[idx];
+        this.set('#guide', `
+          <div class="guide-head">
+            <span class="guide-step">Pointer ${idx + 1} of ${GUIDE_STEPS.length}</span>
+            <button class="x" data-action="guideSkip" title="Close pointers">✕</button>
+          </div>
+          <h4>${esc(g.title)}</h4>
+          <p>${esc(g.body)}</p>
+          <div class="guide-actions">
+            ${idx > 0 ? btn('guidePrev', 'Back') : btn('guideSkip', 'Dismiss')}
+            ${btn('guideNext', g.cta, { cls: 'primary' })}
+          </div>`);
+      }
+    }
   }
 
-  modal(html) {
+  setGuideHighlight(selector) {
+    if (this._guideTarget && this._guideTarget.classList) {
+      this._guideTarget.classList.remove('guide-pulse');
+    }
+    this._guideTarget = null;
+    if (!selector || typeof this.root.querySelector !== 'function') return;
+    const el = this.root.querySelector(selector);
+    if (el && el.classList && typeof el.classList.add === 'function') {
+      el.classList.add('guide-pulse');
+      this._guideTarget = el;
+    }
+  }
+
+  modal(html, kind = 'dialog') {
     const m = this.$('#modal');
     m.hidden = !html;
+    this.modalKind = html ? kind : null;
     this.cache.delete('#modal');
     if (html) this.set('#modal', `<div class="box dialog">${html}</div>`);
   }
@@ -771,24 +1082,119 @@ export class HUD {
       <h4>Controls</h4>
       <p class="dim">Tap the bottom buttons to build or sell. Tap buildings, fields and villagers to inspect them. Drag to pan, right-drag to orbit, scroll or pinch to zoom. Open Settings (⚙) to switch Light/Dark appearance, show the FPS overlay, or toggle yearly reports.</p>
       <p class="dim">Want more depth? Tap <b>More</b> on the bottom bar, or choose <b>Full</b> interface in Settings (⚙) for research, materials, occupations and worker assignment. Everything stays saved.</p>
-      </div><div class="buttons">${btn('closeHelp', 'Got it')}${btn('helpMode', this.simple ? 'Switch to Full interface' : 'Switch to Simple interface', { arg: this.simple ? 'full' : 'simple' })}</div>`);
+      </div><div class="buttons">${btn('closeHelp', 'Got it')}${btn('replayGuide', 'Replay how-to-play pointers')}${btn('helpMode', this.simple ? 'Switch to Full interface' : 'Switch to Simple interface', { arg: this.simple ? 'full' : 'simple' })}</div>`);
+  }
+
+  showPetition(state) {
+    const p = sim.PETITION_EVENTS.find((x) => x.id === state.pendingPetition);
+    if (!p) { this.modal(null); return; }
+    this.modal(`<h2>Village Petition</h2>
+      <p class="sub">${esc(p.title)}</p>
+      <p style="margin-bottom:14px">${esc(p.desc)}</p>
+      <div class="starts" style="grid-template-columns:1fr">${p.choices.map((c, idx) =>
+        `<button class="card petition-choice" data-action="choosePetition" data-arg="${idx}"><b>${esc(c.label)}</b><span>${esc(c.hint)}</span></button>`).join('')}</div>
+      <div class="buttons">${btn('closeModal', 'Decide later')}</div>`);
+  }
+
+  showFamily(state, surname, villagers = []) {
+    const fam = (state.families || []).find((f) => f.surname === surname);
+    if (!fam) { this.modal(null); return; }
+    const home = state.buildings.find((b) => b.id === fam.homeId);
+    const homeName = home ? (sim.buildingDef(home.type)?.name || home.type) : 'Traditional Compound';
+    const members = (villagers || []).filter((v) => v.family?.surname === surname || v.name?.endsWith(` ${surname}`));
+    const roster = members.length
+      ? members.map((v) => `<div class="roster-item">
+          <span><b>${esc(v.name)}</b> (${v.age}) · ${esc(v.job || 'Villager')}<br><small class="dim">${esc(v.activity || '')}${v.traits?.length ? ` · ${esc(v.traits.join(', '))}` : ''}</small></span>
+          ${btn('locateVillager', 'Follow ▸', { arg: v.name })}
+        </div>`).join('')
+      : '<p class="dim">Household residents are currently out around the village.</p>';
+    const famStories = (state.lifeStories || []).filter((st) => st.familyName === surname).slice(0, 5);
+    const storyRows = famStories.length
+      ? `<h4>Family milestones</h4><div class="scroll" style="max-height:130px">${famStories.map((st) =>
+        `<div class="story-item"><b>${esc(st.title)}</b><span>${MONTHS[st.month]?.slice(0, 3) || ''} Yr ${st.year} · ${esc(st.detail)}</span></div>`).join('')}</div>`
+      : '';
+    this.modal(`<h2>${esc(fam.surname)} Household</h2>
+      <p class="sub">${esc(homeName)} · ${fam.members} residents</p>
+      <div class="row"><span>Primary trade</span><b>${esc(fam.occupation)}</b></div>
+      <div class="row"><span>Monthly household tax</span><b>MK ${fmt(fam.tax || 0)}/mo</b></div>
+      <div class="row"><span>Welfare</span><b class="${fam.welfare === 'Well off' ? 'up' : fam.welfare === 'Struggling' ? 'down' : 'warn'}">${esc(fam.welfare)}</b></div>
+      ${storyRows}
+      <h4>Household roster</h4><div class="scroll" style="max-height:210px">${roster}</div>
+      <div class="buttons">${home ? btn('goto', 'Show compound', { arg: home.id }) : ''}${btn('closeModal', 'Close')}</div>`);
+  }
+
+  showGazette(state) {
+    const issues = sim.getGazetteIssues(state);
+    const items = issues.length
+      ? issues.map((item) => `<article class="gazette-story">
+          <small>${MONTHS[item.month]?.slice(0, 3) || ''} Yr ${item.year} · ${esc((item.tag || 'news').toUpperCase())}</small>
+          <b>${esc(item.headline)}</b>
+          <p>${esc(item.sub || '')}</p>
+        </article>`).join('')
+      : '<p class="dim">Press printing starts soon — harvest seasons, shows, and villager milestones appear here.</p>';
+    this.modal(`<div class="gazette-paper">
+      <div class="gazette-masthead">
+        <small>EST. YEAR 1 · ${esc((state.name || 'M’MUDZI').toUpperCase())} EDITION · ${MONTHS[state.month]?.toUpperCase()} YR ${state.year}</small>
+        <h2>The M’mudzi Times</h2>
+        <p>${esc(state.motto || 'Warm Heart of the Valley')} · ${fmt(state.pop)} residents · ${state.showRibbons || 0} Show ribbons · ${state.cups || 0} Cup trophies</p>
+      </div>
+      <div class="scroll"><div class="gazette-grid">${items}</div></div>
+      <div class="buttons">${btn('open', 'Community & Show ▸', { arg: 'community' })}${btn('closeModal', 'Close')}</div>
+    </div>`);
+  }
+
+  showGiftModal(visiting, visitingGifts = []) {
+    if (!visiting) { this.modal(null); return; }
+    const kinds = Object.values(GIFT_BASKETS).map((g) =>
+      `<button class="card" data-action="sendGiftWithNote" data-arg="${esc(g.kind)}"><b>${esc(g.name)}</b><span>${esc(g.desc)}</span></button>`).join('');
+    const presets = GREETING_PRESETS.map((msg, idx) =>
+      `<button class="act" data-action="pickGreeting" data-arg="${idx}">${esc(msg)}</button>`).join('');
+    const guestbook = visitingGifts.length
+      ? visitingGifts.slice(0, 6).map((g) => {
+        const gdef = GIFT_BASKETS[g.kind] || GIFT_BASKETS.applause;
+        return `<div class="story-item"><b>${esc(g.fromName || 'Neighbour')} · ${esc(gdef.name)}</b><span>“${esc(g.message || 'Warm greetings!')}”</span></div>`;
+      }).join('')
+      : '<p class="dim">Be the first chief to sign the guestbook!</p>';
+    this.modal(`<h2>Send Welcome Basket</h2>
+      <p class="sub">Leave a greeting & goodwill gift for <b>${esc(visiting.name || 'Neighbour')}</b> (your own village stores are untouched!)</p>
+      <div style="text-align:left;margin-bottom:10px">
+        <label>Greeting note <input id="gift-note-input" class="name-input" type="text" maxlength="100" value="${esc(GREETING_PRESETS[0])}" placeholder="Write a kind greeting…"></label>
+        <div class="buttons">${presets}</div>
+      </div>
+      <div class="cards">${kinds}</div>
+      <h4>Recent Guestbook Entries</h4>
+      <div class="scroll" style="max-height:150px">${guestbook}</div>
+      <div class="buttons">${btn('closeModal', 'Done')}</div>`);
   }
 
   showMenu(hasSave, inGame, slots = [], opts = {}) {
     const simple = opts.simple ?? this.simple;
     const pace = opts.pace ?? 'relaxed';
     const theme = opts.theme === 'light' ? 'light' : 'dark';
+    const biome = BIOMES[opts.biome] ? opts.biome : 'valley';
+    const mapSeed = Number(opts.mapSeed) || 0;
+    const autoSteward = Boolean(opts.autoSteward);
     const showAnnual = Boolean(opts.showAnnual);
     const showFps = Boolean(opts.showFps);
     const villageName = esc(opts.villageName || 'M’mudzi');
+    const motto = esc(opts.motto || 'Warm Heart of the Valley');
+    const user = opts.user || this.user || null;
+    const cloudSaves = Array.isArray(opts.cloudSaves) ? opts.cloudSaves : [null, null, null];
+    const cloudBusy = Boolean(opts.cloudBusy);
+    const publicVillages = Array.isArray(opts.publicVillages) ? opts.publicVillages : [];
+    const visiting = opts.visiting || null;
+
     const setup = `<div class="setup">
       <div><span>Village name</span><input class="name-input" type="text" maxlength="22" data-action="rename" value="${villageName}" placeholder="M’mudzi" aria-label="Village name"></div>
+      <div><span>Village motto</span><input class="name-input" type="text" maxlength="80" data-action="setMotto" value="${motto}" placeholder="Warm Heart of the Valley" aria-label="Village motto"></div>
       <div><span>Interface</span>${btn('mode', 'Simple', { arg: 'simple', cls: simple ? 'on' : '' })}${btn('mode', 'Full', { arg: 'full', cls: !simple ? 'on' : '' })}</div>
+      <div><span>Helper</span>${btn('toggleSteward', 'Manual', { arg: '0', cls: !autoSteward ? 'on' : '' })}${btn('toggleSteward', 'Auto-Steward', { arg: '1', cls: autoSteward ? 'on' : '' })}</div>
       <div><span>Appearance</span>${btn('theme', 'Dark', { arg: 'dark', cls: theme === 'dark' ? 'on' : '' })}${btn('theme', 'Light', { arg: 'light', cls: theme === 'light' ? 'on' : '' })}</div>
       ${inGame ? '' : `<div><span>Pace</span>${btn('pace', 'Relaxed', { arg: 'relaxed', cls: pace === 'relaxed' ? 'on' : '' })}${btn('pace', 'Classic', { arg: 'classic', cls: pace === 'classic' ? 'on' : '' })}</div>`}
+      ${inGame ? '' : `<div><span>Biome</span>${Object.entries(BIOMES).map(([k, b]) => btn('biome', b.name.split(' ')[0], { arg: k, cls: biome === k ? 'on' : '' })).join('')}${btn('reseedBiome', mapSeed ? `Seed #${mapSeed}` : 'New river', { arg: '', cls: mapSeed ? 'on' : '' })}</div>`}
       <div><span>Yearly reports</span>${btn('annualPref', 'Off', { arg: '0', cls: !showAnnual ? 'on' : '' })}${btn('annualPref', 'On', { arg: '1', cls: showAnnual ? 'on' : '' })}</div>
       <div><span>FPS overlay</span>${btn('fpsPref', 'Off', { arg: '0', cls: !showFps ? 'on' : '' })}${btn('fpsPref', 'On', { arg: '1', cls: showFps ? 'on' : '' })}</div>
-    </div><p class="dim">${pace === 'relaxed' ? 'Relaxed: gentler droughts, floods and pests, plus extra grain to start.' : 'Classic: the original weather and harvest challenge.'}</p>`;
+    </div><p class="dim">${pace === 'relaxed' ? 'Relaxed: gentler droughts, floods and pests, plus extra grain to start.' : 'Classic: the original weather and harvest challenge.'}${inGame ? '' : ` · ${BIOMES[biome].name}: ${BIOMES[biome].desc}`}</p>`;
 
     const standardStarts = `
       <div class="starts">
@@ -810,26 +1216,76 @@ export class HUD {
         <button class="card" data-action="start" data-arg="campaign"><b>The Great Boma Campaign</b><span>A guided three-act quest ending with the Heritage Tower.</span></button>
       </div></details>
       <div class="primer"><b>How to play in 30 seconds</b>
-        <p>Months pass on their own — pause any time. Plant maize in Nov–Dec; it feeds everyone until April's harvest. Follow the <i>Next:</i> hint at the top and use the buttons below to build. Tap anything to see what it does.</p>
+        <p>Months pass on their own — pause any time. Plant maize in Nov–Dec; it feeds everyone until April's harvest. Follow the <i>Next:</i> hint at the top (or tap <b>Fix it ✨</b>) and use the buttons below to build. Tap anything to see what it does.</p>
         ${btn('help', 'Read the beginner’s guide')}
       </div>`;
+
+    const cloudBlock = user
+      ? `<div class="cloud-box">
+          <div class="cloud-head">
+            <span>Signed in with Google as <b>${esc(user.displayName || user.email || 'Player')}</b></span>
+            ${btn('googleSignOut', 'Sign out', { off: cloudBusy })}
+          </div>
+          <div class="slots">${[0, 1, 2].map((idx) => {
+            const c = cloudSaves[idx];
+            return `<div class="slot">
+              <span><b>Cloud ${idx + 1}</b> — ${esc(c?.summary || 'Empty')}</span>
+              ${c ? btn('cloudLoad', 'Load', { arg: idx + 1, off: cloudBusy }) : ''}
+              ${inGame && !visiting ? btn('cloudSave', 'Save to cloud', { arg: idx + 1, off: cloudBusy }) : ''}
+              ${c ? btn('cloudDelete', 'Delete', { arg: idx + 1, off: cloudBusy, cls: 'danger' }) : ''}
+            </div>`;
+          }).join('')}</div>
+        </div>`
+      : `<div class="cloud-box">
+          <div class="cloud-head">
+            <span><b>Save across devices</b><br><small class="dim">Sign in with Google to store and load your village in the cloud.</small></span>
+            ${btn('googleSignIn', cloudBusy ? 'Signing in…' : 'Sign in with Google', { cls: 'google-btn', off: cloudBusy })}
+          </div>
+        </div>`;
+
+    const neighborBlock = `<div class="cloud-box">
+      <div class="cloud-head">
+        <span><b>Neighbor Villages</b><br><small class="dim">Tour shared Malawian villages in peaceful 3D without altering your own save.</small></span>
+        <div class="buttons" style="margin:0">
+          ${visiting ? btn('returnHome', 'Return home', { cls: 'primary' }) : ''}
+          ${user && inGame && !visiting ? btn('shareVillage', 'Share mine', { off: cloudBusy }) : ''}
+          ${user && publicVillages.some((v) => v.ownerId === user.uid) ? btn('unshareVillage', 'Unshare', { off: cloudBusy, cls: 'danger' }) : ''}
+          ${btn('refreshNeighbors', 'Refresh', { off: cloudBusy })}
+        </div>
+      </div>
+      ${publicVillages.length ? `<div class="slots">${publicVillages.slice(0, 8).map((v) => `<div class="slot">
+        <span><b>${esc(v.name)}</b> (${esc(v.creatorName || 'Elder')}) · ${fmt(v.pop || 0)} residents · Tier ${v.tier || 1}${v.cups ? ` · ${v.cups} cup${v.cups === 1 ? '' : 's'}` : ''}<br><small class="dim">${esc(v.motto || '')}</small></span>
+        ${btn('visitNeighbor', 'Visit ▸', { arg: v.ownerId || v.id, off: cloudBusy })}
+      </div>`).join('')}</div>` : '<p class="dim">No shared neighbor villages found yet — sign in and click “Share mine” to post yours!</p>'}
+    </div>`;
 
     const summary = (s) => (typeof s === 'string' ? s : s?.summary ?? 'Empty');
     const slotRows = slots.map((s, i) => `<div class="slot">
       <span><b>Slot ${i + 1}</b> — ${summary(s)}</span>
       ${summary(s) === 'Empty' ? '' : btn('loadSlot', 'Load', { arg: i + 1 })}
-      ${inGame ? btn('saveSlot', 'Save here', { arg: i + 1 }) : ''}
+      ${inGame && !visiting ? btn('saveSlot', 'Save here', { arg: i + 1 }) : ''}
     </div>`).join('');
     const latest = !inGame ? slots.findLastIndex?.((s) => summary(s) !== 'Empty') ?? -1 : -1;
     const resume = latest >= 0 ? `<div class="buttons">${btn('loadSlot', `Continue — Slot ${latest + 1} (${summary(slots[latest])})`, { arg: latest + 1, cls: 'act primary' })}</div>` : '';
 
+    const quickTools = `<div class="buttons" style="margin-bottom:10px">
+      ${inGame ? btn('gazette', 'M’mudzi Times') : ''}
+      ${inGame ? btn('log', 'Chronicle') : ''}
+      ${inGame ? btn('ledger', 'Village Ledger') : ''}
+      ${inGame ? btn('zen', 'Photo / Zen view (H)') : ''}
+      ${btn('help', 'How to play')}
+    </div>`;
+
     this.modal(`<h1>M’mudzi</h1><p class="sub">“In the Village” — a relaxed Malawi village-to-town builder</p>
+      ${quickTools}
       ${setup}
+      ${cloudBlock}
+      ${neighborBlock}
       ${simple ? beginnerStarts : standardStarts}
       ${resume}
-      ${hasSave || inGame ? `<h4>Saved games</h4><div class="slots">${slotRows}</div>` : ''}
+      ${hasSave || inGame ? `<h4>Browser saved games</h4><div class="slots">${slotRows}</div>` : ''}
       <div class="buttons">${inGame ? btn('export', 'Export save JSON') : ''}${btn('import', 'Import save JSON')}${inGame ? btn('closeModal', 'Resume') : ''}</div>
       <p class="dim">Tap to build and inspect · drag to pan · pinch or scroll to zoom · ? for help</p>
-      <details class="more-starts"><summary>Keyboard shortcuts</summary><p class="dim">Space pause · 1/2/3 speed · Q/E rotate camera · R rotate building · H photo mode · Home reset view · Esc cancel · T research · M materials · C civic · G goals · X erase roads · Ctrl+Z undo</p></details>`);
+      <details class="more-starts"><summary>Keyboard shortcuts</summary><p class="dim">Space pause · 1/2/3 speed · Q/E rotate camera · R rotate building · H photo mode · Home reset view · Esc cancel · T research · M materials · C civic · G goals · X erase roads · Ctrl+Z undo</p></details>`, 'menu');
   }
 }

@@ -6,9 +6,13 @@ const remember = (key, value) => {
   try { localStorage.setItem(key, value); } catch { /* private browsing */ }
 };
 
+const VALID_RADIO = ['off', 'mbira', 'guitar', 'rain_roof'];
+
 export class Sound {
   constructor() {
     this.muted = stored('mmudzi-muted', '0') === '1';
+    const r = stored('mmudzi-radio', 'off');
+    this.radioMode = VALID_RADIO.includes(r) ? r : 'off';
     this.ctx = null;
     this.master = null;
     this.rainGain = null;
@@ -17,6 +21,8 @@ export class Sound {
     this.birdAt = 4;
     this.cricketAt = 2;
     this.roosterAt = 6;
+    this.radioAt = 0.4;
+    this.radioStep = 0;
     this.marketGain = null;
   }
 
@@ -25,7 +31,7 @@ export class Sound {
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       return;
     }
-    const AC = window.AudioContext || window.webkitAudioContext;
+    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
     if (!AC) return;
     try {
       this.ctx = new AC();
@@ -89,6 +95,71 @@ export class Sound {
     if (this.master) this.master.gain.value = this.muted ? 0 : 0.75;
     if (!this.muted) this.unlock();
     return this.muted;
+  }
+
+  setRadio(mode) {
+    this.radioMode = VALID_RADIO.includes(mode) ? mode : 'off';
+    remember('mmudzi-radio', this.radioMode);
+    this.radioAt = 0.08;
+    if (this.radioMode !== 'off' && !this.muted) this.unlock();
+    return this.radioMode;
+  }
+
+  cycleRadio() {
+    const idx = VALID_RADIO.indexOf(this.radioMode);
+    return this.setRadio(VALID_RADIO[(idx + 1) % VALID_RADIO.length]);
+  }
+
+  // Warm D-major pentatonic thumb piano (mbira / kalimba) pluck.
+  mbiraNote(step) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const scale = [293.66, 329.63, 369.99, 440, 493.88, 587.33, 659.25, 739.99];
+    const pattern = [0, 3, 5, 4, 2, 5, 6, 4, 1, 4, 7, 5, 3, 2, 0, 4];
+    const freq = scale[pattern[step % pattern.length]];
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const harm = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    harm.type = 'triangle';
+    osc.frequency.value = freq;
+    harm.frequency.value = freq * 2.0;
+    const hg = this.ctx.createGain();
+    hg.gain.value = 0.14;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.036, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+    osc.connect(gain);
+    harm.connect(hg).connect(gain);
+    gain.connect(this.master);
+    osc.start(now);
+    harm.start(now);
+    osc.stop(now + 0.62);
+    harm.stop(now + 0.62);
+  }
+
+  // Gentle fingerstyle Malawi acoustic guitar warmth.
+  guitarPluck(step) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const bass = [146.83, 196.0, 220.0, 146.83];
+    const treble = [293.66, 369.99, 440.0, 493.88, 587.33];
+    const bar = Math.floor(step / 4) % bass.length;
+    const freq = (step % 4 === 0) ? bass[bar] : treble[(bar + step) % treble.length];
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filt = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(1600, now);
+    filt.frequency.exponentialRampToValueAtTime(420, now + 0.65);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(step % 4 === 0 ? 0.042 : 0.028, now + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+    osc.connect(filt).connect(gain).connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.76);
   }
 
   // Short pitched tones for clicks, construction, trade, alerts and progress.
@@ -208,8 +279,9 @@ export class Sound {
     const day = hour >= 5 && hour < 19;
     const morning = hour >= 5.5 && hour < 7.8;
     const evening = hour >= 18.5 || hour < 5.5;
-    const rain = !paused && pouring ? 0.055 : rainy ? 0.008 : 0;
-    const wind = paused ? 0.002 : rainy ? 0.012 : 0.018;
+    const rainRoof = this.radioMode === 'rain_roof';
+    const rain = rainRoof ? 0.045 : (!paused && pouring ? 0.055 : rainy ? 0.008 : 0);
+    const wind = paused && !rainRoof ? 0.002 : rainy ? 0.012 : 0.018;
     const mkt = !paused && !pouring && day && nearMarket ? 0.016 : 0;
     this.rainGain.gain.value += (rain - this.rainGain.gain.value) * k;
     this.windGain.gain.value += (wind - this.windGain.gain.value) * k;
@@ -229,6 +301,18 @@ export class Sound {
     if (this.cricketAt <= 0) {
       this.cricketAt = 1.8 + Math.random() * 3.4;
       if (!paused && !pouring && evening) this.cricket();
+    }
+    if (this.radioMode === 'mbira' || this.radioMode === 'guitar') {
+      this.radioAt -= dt;
+      if (this.radioAt <= 0) {
+        if (this.radioMode === 'mbira') {
+          this.mbiraNote(this.radioStep++);
+          this.radioAt = 0.36;
+        } else {
+          this.guitarPluck(this.radioStep++);
+          this.radioAt = 0.48;
+        }
+      }
     }
   }
 }

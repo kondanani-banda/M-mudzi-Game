@@ -1,5 +1,5 @@
 import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, SERVICE_GROUPS, isRainy } from '../sim/data.js';
-import { HILL, MAP_H, MAP_W, RIVER, ROADS, distToPolyline } from '../sim/map.js';
+import { HILL, MAP_H, MAP_W, RIVER, ROADS, distToPolyline, getMapLayout } from '../sim/map.js';
 
 const SERVICE_COLOR = { water: '#4aa3e0', sanitation: '#b7d76a', health: '#e0574a',
   education: '#8fdc5a', security: '#f0c53a', commerce: '#e3a84a' };
@@ -45,9 +45,10 @@ function maskFor(kind, list, r) {
 
 // Canopy cover for the whole map, painted once into an offscreen canvas.
 function forestLayer(state, width, height) {
+  const { river } = getMapLayout(state.biome, state.mapSeed);
   const lots = state.buildings.filter((b) => b.type === 'woodlot' && b.progress >= 1);
   const kilns = state.buildings.filter((b) => b.type === 'kiln' && b.progress >= 1);
-  const key = `${Math.round(state.forest)}|${isRainy(state.month)}|${width}x${height}|`
+  const key = `${state.biome || 'valley'}:${state.mapSeed || 0}|${Math.round(state.forest)}|${isRainy(state.month)}|${width}x${height}|`
     + `${lots.map((b) => `${b.x},${b.z}`).join(';')}|${kilns.map((b) => `${b.x},${b.z}`).join(';')}`;
   if (forestCache.key === key) return forestCache.canvas;
   const off = document.createElement('canvas');
@@ -63,7 +64,7 @@ function forestLayer(state, width, height) {
   for (let z = 0; z < MAP_H; z++) {
     for (let x = 0; x < MAP_W; x++) {
       const outer = Math.min(0.35, Math.hypot(x - 29, z - 27) / 65);
-      const bank = Math.max(0, 0.22 - distToPolyline(x, z, RIVER) / 10);
+      const bank = Math.max(0, 0.22 - distToPolyline(x, z, river) / 10);
       const i = z * MAP_W + x;
       const cover = Math.max(0, Math.min(1,
         (state.forest / 100) * (0.72 + outer + bank)
@@ -115,10 +116,17 @@ export function drawMinimap(canvas, state, view, mode) {
     }
   }
 
+  const layout = getMapLayout(state.biome, state.mapSeed);
+  const river = layout.river || RIVER;
+  const roads = layout.roads || ROADS;
+  const hills = layout.hills || [HILL];
+
   g.fillStyle = 'rgba(150,100,70,0.8)';
-  g.beginPath();
-  g.arc(HILL.x, HILL.z, HILL.r * 0.8, 0, 7);
-  g.fill();
+  for (const h of hills) {
+    g.beginPath();
+    g.arc(h.x, h.z, h.r * 0.8, 0, 7);
+    g.fill();
+  }
   const line = (pts, color, width) => {
     g.strokeStyle = color;
     g.lineWidth = width;
@@ -127,8 +135,8 @@ export function drawMinimap(canvas, state, view, mode) {
     pts.forEach(([x, z], i) => (i ? g.lineTo(x, z) : g.moveTo(x, z)));
     g.stroke();
   };
-  line(RIVER, '#4f97bd', 3.6);
-  ROADS.forEach((r) => line(r, state.paved ? '#4a4a4a' : '#d39a66', 1.5));
+  line(river, '#4f97bd', 3.6);
+  roads.forEach((r) => line(r, state.paved ? '#4a4a4a' : '#d39a66', 1.5));
   if (state.roads?.length) {
     g.fillStyle = state.paved ? '#4a4a4a' : '#e0ab73';
     for (const [x, z] of state.roads) g.fillRect(x + 0.1, z + 0.1, 0.8, 0.8);

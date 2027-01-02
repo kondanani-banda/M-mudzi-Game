@@ -20,9 +20,9 @@ export const QUALITY = {
     vegetation: 0.8, treeRound: 0, crops: 0.85, rain: 1800, terrain: 0.75, smoke: 36, villagers: 100, animals: 34,
   },
   low: {
-    pixelRatio: 1, antialias: false, shadowSize: 512, shadows: true, shadowHz: 15, shadowExtent: 22,
+    pixelRatio: 1, antialias: false, shadowSize: 512, shadows: true, shadowHz: 8, shadowExtent: 20,
     treeShadows: false,
-    vegetation: 0.55, treeRound: 0, crops: 0.7, rain: 900, terrain: 0.55, smoke: 16, villagers: 70, animals: 22,
+    vegetation: 0.45, treeRound: 0, crops: 0.6, rain: 600, terrain: 0.45, smoke: 10, villagers: 56, animals: 16,
   },
   minimum: {
     pixelRatio: 0.75, antialias: false, shadowSize: 0, shadows: false, shadowHz: 0, shadowExtent: 16,

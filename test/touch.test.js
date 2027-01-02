@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as sim from '../src/sim/game.js';
 import { HUD } from '../src/ui/hud.js';
 import {
-  cameraTouches, isRoadType, isTwoFingerCancel, needsPaintLock, placementTap,
+  cameraTouches, classifyWheel, isRoadType, isTouchPointerEvent, isTwoFingerCancel, needsPaintLock, placementTap,
 } from '../src/ui/touch.js';
 
 function fakeDOM() {
@@ -86,4 +86,18 @@ test('placement toolbar exposes touch confirm, keep-placing and cancel', () => {
   assert.ok(bar.includes('data-action="confirmPlace"'));
   assert.ok(bar.includes('✔ Keep placing'));
   assert.ok(bar.includes('data-action="cancelMode"'));
+});
+
+test('Windows smart mouse wheel, touchpad pan/pinch, and hybrid pointer types work cleanly', () => {
+  assert.deepEqual(classifyWheel({ deltaX: 0, deltaY: -120, deltaMode: 0 }), { mode: 'zoom', dx: 0, dy: -120 });
+  assert.deepEqual(classifyWheel({ deltaX: 0, deltaY: -20, deltaMode: 0, ctrlKey: true }), { mode: 'zoom', dx: 0, dy: -20 });
+  assert.deepEqual(classifyWheel({ deltaX: 40, deltaY: 15, deltaMode: 0 }), { mode: 'pan', dx: 40, dy: 15 });
+  assert.deepEqual(classifyWheel({ deltaX: 0, deltaY: 3, deltaMode: 1, altKey: true }), { mode: 'pan', dx: 0, dy: 48 });
+  assert.deepEqual(classifyWheel({ deltaX: 100, deltaY: 0, deltaMode: 0, shiftKey: true }), { mode: 'rotate', delta: 100 });
+  assert.deepEqual(classifyWheel({ deltaX: 0, deltaY: -100, deltaMode: 0, shiftKey: true }), { mode: 'rotate', delta: -100 });
+
+  assert.equal(isTouchPointerEvent({ pointerType: 'mouse' }, true), false);
+  assert.equal(isTouchPointerEvent({ pointerType: 'pen' }, true), false);
+  assert.equal(isTouchPointerEvent({ pointerType: 'touch' }, false), true);
+  assert.equal(isTouchPointerEvent({}, true), true);
 });

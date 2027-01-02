@@ -2,13 +2,16 @@
 // State is a plain JSON object so it can be saved and loaded directly.
 
 import {
-  BUILDINGS, COVERAGE, CROPS, ENERGY, GOODS, LEVIES, MATERIAL_BUILDINGS, MATERIAL_COST, MATERIALS,
-  CAMPAIGN_STAGES, CIVIC, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SERVICE_GROUPS,
-  SPECIALTIES,
-  SURNAMES, TECH, TIERS,
-  TRANSPORT, UPGRADES, isAuctionOpen, isLean, isRainy,
+  BUILDINGS, CARAVAN_DEALS, COVERAGE, CROPS, DAILY_TASKS, ENERGY, FOOTBALL_RIVALS, GIFT_BASKETS, GOODS, HOMESTEAD_PETS, LEVIES,
+  MATERIAL_BUILDINGS, MATERIAL_COST, MATERIALS, ORCHARD_TREES,
+  CAMPAIGN_STAGES, CIVIC, MONTHS, PAVE_COST, PLOUGH, POLICY_OFFERS, ROAD_DEFS, SEASON_FESTIVALS,
+  SERVICE_GROUPS, SHOW_CATEGORIES, SPECIALTIES,
+  SURNAMES, TECH, TIERS, TRADE_ROUTES,
+  TRANSPORT, UPGRADES, VILLAGER_FAVORS, isAuctionOpen, isLean, isRainy,
 } from './data.js';
-import { T, MAP_W, MAP_H, inMap, terrainAt, touchesWater } from './map.js';
+import {
+  BIOMES, T, MAP_W, MAP_H, getMapLayout, inMap, isAcrossRiver, terrainAtMap, touchesWaterMap,
+} from './map.js';
 
 export const FERT_SUBSIDISED = 15000;
 export const FERT_COMMERCIAL = 75000;
@@ -68,14 +71,14 @@ export function capStock(state) {
 export const roadAt = (state, x, z) => {
   if (state.roads?.some(([rx, rz]) => rx === x && rz === z)) return T.ROAD;
   if (state.bridges?.some(([bx, bz]) => bx === x && bz === z)) return T.BRIDGE;
-  return terrainAt(x, z);
+  return terrainAtMap(state.biome, x, z, state.mapSeed);
 };
 
 export function canBuildRoad(state, type, x, z) {
   const def = ROAD_DEFS[type];
   if (!def) return { ok: false, reason: 'Unknown road' };
   if (!inMap(x, z)) return { ok: false, reason: 'Outside the village boundary' };
-  const base = terrainAt(x, z);
+  const base = terrainAtMap(state.biome, x, z, state.mapSeed);
   const cur = roadAt(state, x, z);
   if (cur !== base) return { ok: false, reason: 'A road is already here' };
   if (type === 'road' && base === T.WATER) return { ok: false, reason: 'Use a bridge to cross the river' };
@@ -86,10 +89,10 @@ export function canBuildRoad(state, type, x, z) {
     const d = footprint(b.type, b.rot);
     return x >= b.x && x < b.x + d.w && z >= b.z && z < b.z + d.h;
   })) return { ok: false, reason: 'Space already occupied' };
-  const isLink = (i, j) => inMap(i, j) && (terrainAt(i, j) === T.ROAD || terrainAt(i, j) === T.BRIDGE
+  const isLink = (i, j) => inMap(i, j) && (terrainAtMap(state.biome, i, j, state.mapSeed) === T.ROAD || terrainAtMap(state.biome, i, j, state.mapSeed) === T.BRIDGE
     || state.roads?.some(([rx, rz]) => rx === i && rz === j)
     || state.bridges?.some(([bx, bz]) => bx === i && bz === j));
-  const isBank = (i, j) => inMap(i, j) && terrainAt(i, j) !== T.WATER && terrainAt(i, j) !== T.HILL;
+  const isBank = (i, j) => inMap(i, j) && terrainAtMap(state.biome, i, j, state.mapSeed) !== T.WATER && terrainAtMap(state.biome, i, j, state.mapSeed) !== T.HILL;
   const ns = [[x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]];
   if (type === 'road' && !ns.some(([i, j]) => isLink(i, j))) {
     return { ok: false, reason: 'Connect the road to the existing network' };
@@ -171,7 +174,9 @@ export function canPlace(state, type, x, z, ignoreId = null, rot = 0) {
   if (def.unique && state.buildings.some((b) => b.type === type && b.id !== ignoreId)) {
     return { ok: false, reason: `Only one ${def.name} may be built` };
   }
-  if (def.nearWater && !touchesWater(x, z, fp.w, fp.h)) return { ok: false, reason: 'Must be beside the river' };
+  if (def.nearWater && !touchesWaterMap(state.biome, x, z, fp.w, fp.h, 2, state.mapSeed)) {
+    return { ok: false, reason: 'Must be beside the river' };
+  }
   return { ok: true };
 }
 
@@ -577,7 +582,7 @@ export function homeStatus(state, b) {
   const maxZ = Math.min(MAP_H - 1, Math.ceil(cz + 6));
   for (let z = minZ; z <= maxZ && !road; z += 1) {
     for (let x = minX; x <= maxX; x += 1) {
-      const t = terrainAt(x, z);
+      const t = terrainAtMap(state.biome, x, z, state.mapSeed);
       if (t === T.ROAD || t === T.BRIDGE) { road = true; break; }
     }
   }
@@ -678,6 +683,7 @@ export function refresh(state) {
   const cov = {};
   for (const group of Object.keys(SERVICE_GROUPS)) cov[group] = Math.round(localCoverage(state, group) * 100);
   if (civicActive(state, 'cleanup')) cov.sanitation = clamp(cov.sanitation + 12);
+  if (countDone(state, 'homestead') && (state.pets || []).includes('dog')) cov.security = clamp(cov.security + 4);
   cov.security = clamp(cov.security + Math.min(10, Math.sqrt(specialistCount(state, 'Police officer')) * 2));
   state.coverage = cov;
   const l = labour(state);
@@ -692,6 +698,9 @@ export function refresh(state) {
   const sanitTech = hasTech(state, 'sanitation_tech') ? 1.3 : 1;
   const healthTech = hasTech(state, 'health_tech') ? 1.25 : 1;
   const has = (t) => list.some((b) => b.type === t);
+  const hasHomestead = has('homestead');
+  const pawpawHealth = hasHomestead
+    ? Math.min(6, (state.orchard || []).filter((t) => t?.kind === 'pawpaw').length * 2) : 0;
   const sanitation = Math.min(1, list.reduce((s, b) => s + (buildingDef(b.type).sanitation || 0) * (b.type === 'latrine' ? sanitTech : 1), 0) / pop);
   const care = Math.min(1, list.reduce((s, b) => s + (buildingDef(b.type).health || 0) * healthTech, 0) / pop);
   const teacherBoost = Math.min(0.12, Math.sqrt(specialistCount(state, 'Teacher')) * 0.01);
@@ -702,15 +711,26 @@ export function refresh(state) {
   state.health = Math.round(clamp(20 + state.water * 0.32
     + (care * 0.65 * nurseBoost + (cov.health / 100) * 0.35) * 25
     + (sanitation * 0.65 + (cov.sanitation / 100) * 0.35) * 15
+    + pawpawHealth
     + (state.drive > 0 ? 8 : 0) - (isRainy(state.month) ? 6 : 0) - state.hunger * 40));
   const milled = has('chigayo') && (power || state.fuel > 0);
   state.foodHappiness = Math.round(clamp((1 - state.hunger) * 80 + (milled ? 15 : 0) + (cov.commerce >= 20 ? 5 : 0)));
   state.education = Math.round(education * 100);
+  const cozyCount = ['garden', 'plaza', 'pitch', 'arch', 'baobabseat', 'flowerwalk', 'gazebo', 'homestead']
+    .reduce((n, t) => n + countDone(state, t), 0);
+  const cozyBonus = Math.min(12, cozyCount * 2);
+  const orchardHappy = hasHomestead
+    ? Math.min(8, (state.orchard || []).reduce((n, t) => n + (ORCHARD_TREES[t?.kind]?.happy || 0), 0)) : 0;
+  const petHappy = hasHomestead
+    ? Math.min(10, (state.pets || []).reduce((n, k) => n + (HOMESTEAD_PETS[k]?.happy || 0), 0)) : 0;
+  const festBonus = (state.festivalYear === state.year && state.festivalMonth === state.month) ? 6 : 0;
+  const favorBonus = Math.min(6, state.favorWarmth || 0);
   state.happiness = Math.round(clamp(state.foodHappiness * 0.45 + state.water * 0.2 + state.health * 0.2
     + education * 10 + (cov.security / 100) * 7
     + (hasTech(state, 'literacy') ? 5 : 0) + (hasTech(state, 'civic_tech') ? 8 : 0)
     + (civicActive(state, 'literacyDrive') ? 4 : 0)
     + (has('monument') ? 20 : 0)
+    + cozyBonus + orchardHappy + petHappy + festBonus + favorBonus
     + (LEVIES[state.policies?.levy ?? 0]?.happiness || 0)));
   state.storage = 8000 + list.reduce((s, b) => s + (buildingDef(b.type).storage || 0), 0) * (hasTech(state, 'village_granary') ? 1.25 : 1);
   state.pins = computePins(state);
@@ -752,9 +772,43 @@ export function salePrice(state, good) {
   if (hasTech(state, 'processing_tech') && (good === 'tobacco' || good === 'cotton')) p *= 1.05;
   if ((good === 'tobacco' || good === 'cotton') && countDone(state, 'auction')) p *= 1.15;
   if (good === 'tobacco' && !isAuctionOpen(state.month)) p *= 0.6; // private vendors lowball
+  for (const key of state.tradeRoutes || []) {
+    const r = TRADE_ROUTES[key];
+    if (!r) continue;
+    if (r.good === good || (key === 'kasungu' && (good === 'cotton' || good === 'groundnuts' || good === 'soya'))) {
+      p *= 1 + r.bonus;
+    }
+  }
   if (isRainy(state.month)) p *= 0.85 + 0.15 * Math.min(1, TRANSPORT[state.transport].mud + roadBonus);
   if (state.paved) p *= 1.08;
   return p;
+}
+
+export function openTradeRoute(state, key) {
+  const def = TRADE_ROUTES[key];
+  if (!def) return { ok: false, reason: 'Unknown trade route' };
+  state.tradeRoutes ||= [];
+  if (state.tradeRoutes.includes(key)) return { ok: false, reason: 'Route already open' };
+  if (def.tier > state.tier) return { ok: false, reason: `Unlocks at tier ${def.tier}` };
+  if (def.needs && !countDone(state, def.needs)) return { ok: false, reason: `Requires a ${BUILDINGS[def.needs].name}` };
+  if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
+  state.money -= def.cost;
+  state.tradeRoutes.push(key);
+  log(state, `District trade route opened: ${def.name} (+MK ${fmt(def.income)}/mo)`, 'good', 'money');
+  refresh(state);
+  return { ok: true };
+}
+
+export function holdFootballMatch(state) {
+  const hasVenue = countDone(state, 'pitch') > 0 || countDone(state, 'plaza') > 0;
+  if (!hasVenue) return { ok: false, reason: 'Build a Village Football Pitch or Baobab Plaza first' };
+  if (state.matchActive > 0) return { ok: false, reason: 'Match day festival is already live!' };
+  if (state.money < 40000) return { ok: false, reason: 'Hosting prizes costs MK 40,000' };
+  state.money -= 40000;
+  state.matchActive = 2;
+  state.happiness = clamp((state.happiness || 60) + 6);
+  log(state, 'Weekend football match cheered by the whole village! (+6 happiness)', 'good', 'star');
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------- Player actions
@@ -1023,16 +1077,19 @@ export function checkProgress(state) {
     state.won = true;
     state.victoryShown = false;
     log(state, 'Zikomo! The Heritage Tower stands — a lasting Boma for the district!', 'good', 'star');
+    recordGazette(state, `${state.name || 'M’mudzi'} Crowns the Heritage Tower`, 'Dignitaries gather from across the valley as the lasting landmark stands proud.', 'heritage');
     return;
   }
   if (!milestones(state).every((m) => m.done)) return;
   if (state.tier < TIERS.length) {
     state.tier += 1;
     log(state, `The community has grown into a ${TIERS[state.tier - 1].name}!`, 'good', 'star');
+    recordGazette(state, `${state.name || 'M’mudzi'} Named ${TIERS[state.tier - 1].name}`, 'District clerks celebrate steady growth in clean water, schooling and busy stalls.', 'growth');
   } else {
     state.won = true;
     state.victoryShown = false;
     log(state, 'Zikomo! Your boma is a thriving, self-sustaining trading hub.', 'good', 'star');
+    recordGazette(state, `${state.name || 'M’mudzi'} Proclaimed Thriving Boma!`, 'Bicycles, brick shops and full granaries mark a historic milestone for every compound.', 'heritage');
   }
 }
 
@@ -1110,6 +1167,10 @@ function farm(state, ratio) {
     let kg = crop.yield * soil * (f.care / f.months) * PLOUGH[state.plough].yield;
     kg *= f.fertilised ? 1.3 : 0.85;
     kg *= 1 + (f.rotationBonus || 0);
+    const biomeLayout = getMapLayout(state.biome, state.mapSeed);
+    kg *= biomeLayout.fertility || 1;
+    const across = isAcrossRiver(state.biome, f.x + 2, f.z + 1, state.mapSeed);
+    if (across) kg *= 1.15;
     if (state.policies?.extension) kg *= 1.08;
     if (hasTech(state, 'oxen_tech')) kg *= 1.08;
     if (hasTech(state, 'tractor_tech')) kg *= 1.1;
@@ -1130,7 +1191,7 @@ function farm(state, ratio) {
     f.rotationBonus = 0;
     f.planted = false;
     f.growth = 0;
-    log(state, `Harvest in: ${fmt(kg)} kg of ${crop.name}${rotated ? ' (rotation bonus)' : ''}`, 'good', 'farm');
+    log(state, `Harvest in: ${fmt(kg)} kg of ${crop.name}${rotated ? ' (rotation bonus)' : ''}${across ? ' (riverbank soil +15%)' : ''}`, 'good', 'farm');
   }
   // District fertility is the average of the village's fields.
   if (fields.length) state.soil = Math.round(fields.reduce((s, f) => s + (f.soil ?? state.soil), 0) / fields.length);
@@ -1157,9 +1218,9 @@ function feed(state) {
 
 function economy(state, ratio) {
   const rainy = isRainy(state.month);
-  const baseLevy = (LEVIES[state.policies?.levy ?? 0]?.income ?? 1) - 1;
-  let income = Math.round(state.pop * 90 * (1 + baseLevy * (hasTech(state, 'civic_tech') ? 1.15 : 1))
-    * (1 + (hasTech(state, 'civic_tech') ? 0.15 : 0) + (countDone(state, 'monument') ? 0.15 : 0)));
+  syncFamilies(state);
+  let income = state.householdTax || 0;
+  for (const key of state.tradeRoutes || []) income += TRADE_ROUTES[key]?.income || 0;
   let upkeep = 0;
   for (const [key, offer] of Object.entries(POLICY_OFFERS)) if (state.policies?.[key]) upkeep += offer.upkeep;
   upkeep += (state.bridges?.length || 0) * 5000;
@@ -1207,6 +1268,19 @@ function economy(state, ratio) {
     if (b.type === 'factory') b.profit = Math.round(b.profit * (1 + Math.min(0.2, Math.sqrt(specialistCount(state, 'Factory worker')) * 0.02)));
     if (hasTech(state, 'processing_tech') && ['factory', 'ginnery', 'tobaccobarn'].includes(b.type)) b.profit = Math.round(b.profit * 1.25);
     income += b.profit;
+  }
+  if (countDone(state, 'homestead')) {
+    let orchardCash = 0;
+    let orchardFood = 0;
+    for (const tree of state.orchard || []) {
+      const tdef = ORCHARD_TREES[tree?.kind];
+      if (!tdef) continue;
+      orchardCash += tdef.income || 0;
+      orchardFood += tdef.foodKg || 0;
+    }
+    if (orchardCash > 0) income += orchardCash;
+    if (orchardFood > 0) addStock(state, 'maize', orchardFood);
+    if ((state.pets || []).includes('guineafowl')) state.soil = clamp((state.soil || 70) + 0.25, 15, 100);
   }
   if (state.ganyu > 0) upkeep += state.ganyu * 90000;
   else income += -state.ganyu * 75000;
@@ -1389,15 +1463,34 @@ export function syncFamilies(state) {
     : state.happiness >= 70 && state.hunger < 0.05 ? 'Well off' : 'Getting by';
   const jobs = availableJobs(state);
   const offset = Math.floor(familyHash(state.seed, 31) * jobs.length);
+  const homes = done(state).filter((b) => ['hut', 'brickhouse', 'townblock'].includes(b.type));
+  const homeById = new Map(homes.map((h) => [h.id, h]));
+  const baseLevy = (LEVIES[state.policies?.levy ?? 0]?.income ?? 1) - 1;
+  const levyMult = 1 + baseLevy * (hasTech(state, 'civic_tech') ? 1.15 : 1);
+  const civicMult = 1 + (hasTech(state, 'civic_tech') ? 0.15 : 0) + (countDone(state, 'monument') ? 0.15 : 0);
+  const welfareMult = welfare === 'Well off' ? 1.2 : welfare === 'Struggling' ? 0.85 : 1.0;
+  const homeFactor = { townblock: 1.32, brickhouse: 1.16, hut: 1.0 };
   const counts = {};
+  let totalTax = 0;
   state.families.forEach((f, i) => {
     f.welfare = welfare;
     // Households take up real roles as workplaces are built, spread evenly over the job pool.
     const job = jobs[(i + offset) % jobs.length];
     f.occupation = job;
     counts[job] = (counts[job] || 0) + f.members;
+    let home = f.homeId != null ? homeById.get(f.homeId) : null;
+    if (!home && homes.length) {
+      home = homes[Math.floor(familyHash(state.seed, i + 77) * homes.length)];
+      f.homeId = home.id;
+    }
+    f.homeType = home ? home.type : 'none';
+    const hf = homeFactor[f.homeType] ?? 0.85;
+    const jf = (job === 'Farmer' || job === 'Ganyu worker' || job === 'Pupil') ? 1.0 : 1.15;
+    f.tax = Math.round(f.members * 90 * hf * welfareMult * jf * levyMult * civicMult);
+    totalTax += f.tax;
   });
   state.specialists = counts;
+  state.householdTax = totalTax;
 }
 
 function demographics(state) {
@@ -1417,14 +1510,275 @@ function demographics(state) {
   else if (delta > 2 && rand(state) < 0.3) log(state, `${delta} newcomers arrived seeking land and work`, 'info', 'people');
 }
 
+// ---------------------------------------------------------------- Petitions & Auto-Steward
+
+export const PETITION_EVENTS = [
+  {
+    id: 'lean_grain_share',
+    title: 'Elders Ask for Lean-Season Relief',
+    desc: 'Village elders ask the council to open extra emergency maize sacks for widows and elders before the rains end.',
+    when: (s) => isLean(s.month) && s.year >= 1,
+    choices: [
+      {
+        label: 'Share 600 kg maize freely',
+        hint: 'Goodwill +6 happiness',
+        apply: (s) => {
+          s.stock.maize = Math.max(0, s.stock.maize - Math.min(600, s.stock.maize * 0.25));
+          s.hunger = Math.max(0, s.hunger * 0.6);
+          return 'Shared emergency maize — village morale boosted!';
+        },
+      },
+      {
+        label: 'Buy 1,500 kg ADMARC aid (MK 120k)',
+        hint: 'Adds maize & morale',
+        apply: (s) => {
+          if (s.money >= 120000) {
+            s.money -= 120000;
+            addStock(s, 'maize', 1500);
+            return 'Brought in 1,500 kg ADMARC grain for families.';
+          }
+          return 'Pledged support to elders when funds allow.';
+        },
+      },
+      {
+        label: 'Keep granaries locked for full village',
+        hint: 'Saves stock cleanly',
+        apply: () => 'Granary reserves kept intact for monthly rations.',
+      },
+    ],
+  },
+  {
+    id: 'river_saplings',
+    title: 'Riverbank Tree-Planting Petition',
+    desc: 'Foresters ask for MK 90,000 to plant native miombo and bamboo along the river to halt erosion and draw wildlife.',
+    when: (s) => s.year >= 1,
+    choices: [
+      {
+        label: 'Fund riverbank saplings (MK 90k)',
+        hint: '+8% forest & +4% soil',
+        apply: (s) => {
+          const spend = Math.min(s.money, 90000);
+          s.money -= spend;
+          s.forest = clamp(s.forest + 8);
+          s.soil = clamp(s.soil + 4, 15, 100);
+          return 'Miombo & bamboo seedlings planted along the river!';
+        },
+      },
+      {
+        label: 'Allow timber cutting for extra poles (+20 poles)',
+        hint: '+20 poles, -4% forest',
+        apply: (s) => {
+          s.materials.poles = Math.min(400, (s.materials.poles || 0) + 20);
+          s.forest = clamp(s.forest - 4);
+          return 'Villagers harvested +20 building poles from the woods.';
+        },
+      },
+    ],
+  },
+  {
+    id: 'market_waiver',
+    title: 'Regional Traders Seek Market Day Fee Cut',
+    desc: 'Passing matola traders promise bigger harvests and newcomers if stalls host a lively fee-free regional Market Day.',
+    when: (s) => s.year >= 2,
+    choices: [
+      {
+        label: 'Host Market Day festival (MK 100k)',
+        hint: '+15 newcomers & better prices',
+        apply: (s) => {
+          if (s.money >= 100000) s.money -= 100000;
+          s.pop = Math.min(s.housing + 20, s.pop + 15);
+          s.prices.groundnuts = clamp((s.prices.groundnuts || 1) + 0.12, 0.6, 1.45);
+          s.prices.maize = clamp((s.prices.maize || 1) + 0.08, 0.6, 1.45);
+          return 'Market Day welcomed 15 newcomers and lifted crop prices!';
+        },
+      },
+      {
+        label: 'Charge standard market stall fee (+MK 140k)',
+        hint: 'Immediate council revenue',
+        apply: (s) => {
+          s.money += 140000;
+          return 'Collected MK 140,000 in visiting trader stall fees.';
+        },
+      },
+    ],
+  },
+  {
+    id: 'solar_lamps',
+    title: 'Evening Study Lamp Co-op',
+    desc: 'Teachers propose buying solar study lanterns for pupils so children can read safely after sunset.',
+    when: (s) => s.year >= 2,
+    choices: [
+      {
+        label: 'Sponsor school solar lamps (MK 140k)',
+        hint: '+health & +education progress',
+        apply: (s) => {
+          if (s.money >= 140000) s.money -= 140000;
+          s.education = clamp((s.education || 40) + 6);
+          s.health = clamp((s.health || 60) + 3);
+          return 'Households lit solar study lamps for evening reading!';
+        },
+      },
+      {
+        label: 'Issue firewood & oil stipend (MK 50k)',
+        hint: 'Modest saving, keeps budget safe',
+        apply: (s) => {
+          if (s.money >= 50000) s.money -= 50000;
+          s.fuel = (s.fuel || 0) + 30;
+          return 'Added 30 L kerosene/diesel reserve for evening lamps.';
+        },
+      },
+    ],
+  },
+  {
+    id: 'youth_tournament',
+    title: 'District Youth Football Cup',
+    desc: 'Neighbouring villages invite your youth side to host a weekend football cup and harvest feast.',
+    when: (s) => s.year >= 1,
+    choices: [
+      {
+        label: 'Host the tournament (MK 80k)',
+        hint: 'Live match celebration + new families',
+        apply: (s) => {
+          if (s.money >= 80000) s.money -= 80000;
+          s.matchActive = 2;
+          s.pop = Math.min(Math.max(s.pop, s.housing), s.pop + 10);
+          return 'Hosted the District Cup — cheers echoed across the village!';
+        },
+      },
+      {
+        label: 'Focus on field work instead (+6 fertiliser bags)',
+        hint: '+6 bags fertiliser',
+        apply: (s) => {
+          s.fertiliser += 6;
+          return 'Trade team swapped match hospitality for 6 bags of fertiliser.';
+        },
+      },
+    ],
+  },
+];
+
+function maybeQueuePetition(state) {
+  if (state.pendingPetition) return;
+  if (state.month !== 1 && state.month !== 5 && state.month !== 9) return;
+  state.petitionsAsked ||= [];
+  const next = PETITION_EVENTS.find((p) => !state.petitionsAsked.includes(p.id) && p.when(state));
+  if (!next) return;
+  state.pendingPetition = next.id;
+  log(state, `Village petition waiting: ${next.title}`, 'info', 'chat');
+}
+
+export function resolvePetition(state, choiceIndex) {
+  const def = PETITION_EVENTS.find((p) => p.id === state.pendingPetition);
+  if (!def) return { ok: false, reason: 'No active petition' };
+  const choice = def.choices[choiceIndex];
+  if (!choice) return { ok: false, reason: 'Invalid choice' };
+  const summary = choice.apply(state);
+  state.petitionsAsked ||= [];
+  if (!state.petitionsAsked.includes(def.id)) state.petitionsAsked.push(def.id);
+  state.pendingPetition = null;
+  log(state, `Council decided (${def.title}): ${summary}`, 'good', 'star');
+  refresh(state);
+  return { ok: true, summary };
+}
+
+function findClearTile(state, type, nearX = 24, nearZ = 24) {
+  const fp = footprint(type, 0);
+  const candidates = [];
+  for (let z = 2; z < MAP_H - fp.h - 1; z++) {
+    for (let x = 2; x < MAP_W - fp.w - 1; x++) {
+      if (canPlace(state, type, x, z, null, 0).ok) {
+        candidates.push([x, z, Math.hypot(x - nearX, z - nearZ)]);
+      }
+    }
+  }
+  candidates.sort((a, b) => a[2] - b[2]);
+  return candidates[0] ? { x: candidates[0][0], z: candidates[0][1] } : null;
+}
+
+// Effortless non-gamer helper: resolves one pressing chore automatically.
+export function stewardAssist(state) {
+  if (state.armyworm && state.money >= 120000) {
+    const r = sprayArmyworm(state);
+    if (r.ok) return { ok: true, text: 'Steward sprayed fields against fall armyworm' };
+  }
+  const broken = state.buildings.find((b) => b.broken);
+  if (broken && state.money >= 80000) {
+    const r = repair(state, broken.id);
+    if (r.ok) return { ok: true, text: `Steward repaired ${buildingDef(broken.type)?.name || 'pump'}` };
+  }
+  const runway = grainRunway(state);
+  if ((state.hunger > 0.05 || runway.months < 2) && freeStorage(state) >= 500) {
+    const price = maizeBuyPrice(state);
+    const affordable = Math.floor(state.money / Math.max(1, price) / 500) * 500;
+    const kg = Math.min(4000, freeStorage(state), affordable);
+    if (kg >= 500 && buyMaize(state, kg).ok) {
+      return { ok: true, text: `Steward bought ${fmt(kg)} kg emergency maize` };
+    }
+  }
+  if (state.pop >= state.housing && affordability(state, 'hut').ok) {
+    const spot = findClearTile(state, 'hut', 18, 22);
+    if (spot) {
+      const r = build(state, 'hut', spot.x, spot.z, 0);
+      if (r.ok) return { ok: true, text: 'Steward started a new Traditional Compound', building: r.building };
+    }
+  }
+  if (state.water < 60) {
+    const wType = affordability(state, 'borehole').ok ? 'borehole' : (affordability(state, 'well').ok ? 'well' : null);
+    if (wType) {
+      const spot = findClearTile(state, wType, 20, 24);
+      if (spot) {
+        const r = build(state, wType, spot.x, spot.z, 0);
+        if (r.ok) return { ok: true, text: `Steward started a ${buildingDef(wType).name}`, building: r.building };
+      }
+    }
+  }
+  if (isPlantingWindow(state.month)) {
+    const resting = state.buildings.find((b) => b.type === 'field' && b.progress >= 1 && b.fallow);
+    if (resting) {
+      resting.fallow = false;
+      resting.crop = 'maize';
+      return { ok: true, text: 'Steward reopened a rested field for maize sowing' };
+    }
+    if (state.vouchers > 0 && state.fertiliser < BAGS_PER_FIELD) {
+      const bags = Math.min(BAGS_PER_FIELD, state.vouchers);
+      if (buyFertiliser(state, bags, true).ok) {
+        return { ok: true, text: `Steward bought ${bags} subsidised fertiliser bags` };
+      }
+    }
+  }
+  if (state.stock.tobacco >= 200 && isAuctionOpen(state.month)) {
+    const r = sell(state, 'tobacco', state.stock.tobacco);
+    if (r.ok) return { ok: true, text: `Steward sold tobacco at auction (+MK ${fmt(r.income)})` };
+  }
+  const up = upgradeAllReadyHomes(state);
+  if (up.ok) return { ok: true, text: `Steward upgraded ${up.count} ready home${up.count === 1 ? '' : 's'}` };
+  return { ok: false, reason: 'Village is running smoothly — nothing urgent to fix!' };
+}
+
+export function runSteward(state) {
+  if (!state.autoSteward) return 0;
+  let actions = 0;
+  for (let i = 0; i < 2; i++) {
+    if (!stewardAssist(state).ok) break;
+    actions += 1;
+  }
+  return actions;
+}
+
 export function advanceMonth(state) {
   state.month = (state.month + 1) % 12;
+  state.monthProgress = 0;
   if (state.month === 0) state.year += 1;
+  if (state.matchActive > 0) state.matchActive -= 1;
+  state.favorsThisMonth = 0;
+  state.favorWarmth = Math.max(0, (state.favorWarmth || 0) - 2);
   researchProgress(state);
   tickCivic(state);
+  runSteward(state);
   construct(state, labour(state).ratio);
   refresh(state);
   events(state);
+  maybeQueuePetition(state);
   const { ratio } = labour(state);
   farm(state, ratio);
   feed(state);
@@ -1437,6 +1791,7 @@ export function advanceMonth(state) {
   demographics(state);
   refresh(state);
   syncFamilies(state);
+  tickLifeStories(state);
   const monument = state.buildings.find((b) => b.type === 'monument' && b.progress >= 1 && !b.broken);
   if (monument) {
     state.monumentAge += 1;
@@ -1445,6 +1800,16 @@ export function advanceMonth(state) {
       log(state, 'The Boma Heritage Tower has stood for a year — Heritage Victory!', 'good', 'star');
     }
   } else state.monumentAge = 0;
+  if (state.month === 4) {
+    recordGazette(
+      state,
+      `Year ${state.year} Harvest Ledger: ${fmt(state.stock.maize)} kg Stored`,
+      state.hunger <= 0.02
+        ? 'Granaries stand full under the cool May breeze while families celebrate.'
+        : 'Elders urge careful rationing and extra maize planting ahead of winter.',
+      'harvest',
+    );
+  }
   campaignProgress(state);
   checkProgress(state);
   checkAchievements(state);
@@ -1462,6 +1827,363 @@ export function advanceMonth(state) {
   });
   if (state.history.length > 240) state.history.shift();
   return state;
+}
+
+// ---------------------------------------------------------------- Daily, Cultural & Personal Stories
+
+function hashStr(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function setMotto(state, text) {
+  const clean = String(text ?? '').trim().slice(0, 80);
+  state.motto = clean || 'Warm Heart of the Valley';
+  log(state, `Village motto updated: "${state.motto}"`, 'info', 'star');
+  return { ok: true, motto: state.motto };
+}
+
+export function refreshDailyEvents(state, dayKey) {
+  const cleanDay = String(dayKey || '').trim().slice(0, 20);
+  if (!cleanDay) return false;
+  if (state.dailyDay === cleanDay && state.dailyTask?.id && state.caravanDeal?.id) return false;
+  state.dailyDay = cleanDay;
+  const h = hashStr(`${cleanDay}:${state.seed || 265}`);
+  const taskDef = DAILY_TASKS[h % DAILY_TASKS.length];
+  const dealDef = CARAVAN_DEALS[((h >>> 5) + 1) % CARAVAN_DEALS.length];
+  state.dailyTask = { id: taskDef.id, claimed: false };
+  state.caravanDeal = { id: dealDef.id, bought: false };
+  return true;
+}
+
+export function claimDailyTask(state) {
+  const task = DAILY_TASKS.find((t) => t.id === state.dailyTask?.id);
+  if (!task || !state.dailyTask) return { ok: false, reason: 'No chief’s task posted today' };
+  if (state.dailyTask.claimed) return { ok: false, reason: 'Today’s task is already completed' };
+  if (task.id === 'water_bucket') {
+    state.money += 65000;
+    addStock(state, 'maize', 400);
+    state.health = clamp((state.health || 60) + 3);
+  } else if (task.id === 'granary_sweep') {
+    addStock(state, 'maize', 600);
+    state.materials.poles = Math.min(400, (state.materials.poles || 0) + 5);
+  } else if (task.id === 'field_weeding') {
+    state.soil = clamp((state.soil || 70) + 4, 15, 100);
+    state.fertiliser = (state.fertiliser || 0) + 6;
+  } else if (task.id === 'school_reading') {
+    state.education = clamp((state.education || 30) + 4);
+    state.money += 55000;
+  } else if (task.id === 'market_sweeping') {
+    state.money += 110000;
+    addStock(state, 'groundnuts', 300);
+  } else if (task.id === 'pond_trees') {
+    state.forest = clamp((state.forest || 70) + 5);
+    state.materials.poles = Math.min(400, (state.materials.poles || 0) + 8);
+  }
+  state.dailyTask.claimed = true;
+  state.dailyStreak = (state.dailyStreak || 0) + 1;
+  const streakBonus = Math.min(5, state.dailyStreak) * 25000;
+  state.money += streakBonus;
+  refresh(state);
+  log(state, `Daily task done (${task.title}): ${task.rewardDesc} (+MK ${fmt(streakBonus)} streak gift)`, 'good', 'star');
+  return { ok: true, task, streak: state.dailyStreak, streakBonus };
+}
+
+export function buyCaravanDeal(state) {
+  const deal = CARAVAN_DEALS.find((d) => d.id === state.caravanDeal?.id);
+  if (!deal || !state.caravanDeal) return { ok: false, reason: 'No travelling caravan in camp today' };
+  if (state.caravanDeal.bought) return { ok: false, reason: 'Caravan goods already purchased today' };
+  if (state.money < deal.cost) return { ok: false, reason: 'Not enough kwacha for caravan trade' };
+  state.money -= deal.cost;
+  if (deal.id === 'salt_spice') {
+    state.fuel = (state.fuel || 0) + 45;
+    addStock(state, 'maize', 1400);
+  } else if (deal.id === 'fertiliser_wagon') {
+    state.fertiliser = (state.fertiliser || 0) + 14;
+    addStock(state, 'maize', 500);
+  } else if (deal.id === 'brick_masons') {
+    state.bricks = (state.bricks || 0) + 4500;
+    state.materials.poles = Math.min(400, (state.materials.poles || 0) + 18);
+  } else if (deal.id === 'cement_convoy') {
+    state.materials.cement = (state.materials.cement || 0) + 9;
+    state.materials.iron = (state.materials.iron || 0) + 5;
+  } else if (deal.id === 'dairy_goats') {
+    state.herd.goats = (state.herd.goats || 0) + 6;
+    state.herd.chickens = (state.herd.chickens || 0) + 12;
+    state.herd.cattle = (state.herd.cattle || 0) + 2;
+  } else if (deal.id === 'chambo_icebox') {
+    addStock(state, 'chambo', 450);
+    addStock(state, 'maize', 900);
+  }
+  state.caravanDeal.bought = true;
+  refresh(state);
+  log(state, `Caravan trade (${deal.title}): ${deal.rewardDesc}`, 'good', 'money');
+  return { ok: true, deal };
+}
+
+export function celebrateFestival(state) {
+  const fest = SEASON_FESTIVALS[state.month];
+  if (!fest) return { ok: false, reason: 'Festivals open in April, July and November' };
+  if (state.festivalYear === state.year && state.festivalMonth === state.month) {
+    return { ok: false, reason: 'This season’s festival is already underway' };
+  }
+  if (state.money < fest.cost) return { ok: false, reason: 'Not enough kwacha to host the festival' };
+  state.money -= fest.cost;
+  state.festivalYear = state.year;
+  state.festivalMonth = state.month;
+  state.matchActive = Math.max(state.matchActive || 0, 1);
+  if (state.month === 3) addStock(state, 'maize', 500);
+  else if (state.month === 6) {
+    addStock(state, 'chambo', 300);
+    state.education = clamp((state.education || 30) + 2);
+  } else if (state.month === 10) {
+    state.soil = clamp((state.soil || 70) + 4, 15, 100);
+    addStock(state, 'maize', 600);
+  }
+  refresh(state);
+  log(state, `Celebrated ${fest.name}! Bonfires lit and morale soaring.`, 'good', 'star');
+  return { ok: true, festival: fest };
+}
+
+export function playCupMatch(state) {
+  if (!countDone(state, 'pitch')) return { ok: false, reason: 'Build a Village Football Pitch first' };
+  if (state.lastCupResult?.year === state.year && state.lastCupResult?.month === state.month) {
+    return { ok: false, reason: 'Already played a cup fixture this month' };
+  }
+  const entryFee = 50000;
+  if (state.money < entryFee) return { ok: false, reason: 'Need MK 50,000 for jerseys and match ball' };
+  state.money -= entryFee;
+  const h = Math.floor(familyHash(state.seed + state.year * 31 + state.month * 7, 9) * 1000);
+  const rival = FOOTBALL_RIVALS[h % FOOTBALL_RIVALS.length];
+  const fitnessBoost = state.happiness >= 65 ? 1 : 0;
+  const homeGoals = 1 + ((h >>> 2) % 3) + fitnessBoost;
+  const awayGoals = (h >>> 4) % 3;
+  const won = homeGoals > awayGoals;
+  const prize = won ? 160000 : homeGoals === awayGoals ? 85000 : 60000;
+  state.money += prize;
+  if (won) state.cups = (state.cups || 0) + 1;
+  state.matchActive = 2;
+  state.lastCupResult = {
+    year: state.year,
+    month: state.month,
+    rival,
+    homeGoals,
+    awayGoals,
+    won,
+    prize,
+  };
+  refresh(state);
+  const outcome = won
+    ? `Cup Victory! ${state.name || 'M’mudzi'} ${homeGoals}–${awayGoals} ${rival} (+MK ${fmt(prize)})`
+    : homeGoals === awayGoals
+      ? `Friendly draw vs ${rival} (${homeGoals}–${awayGoals}, gate MK ${fmt(prize)})`
+      : `Close match vs ${rival} (${homeGoals}–${awayGoals}, gate MK ${fmt(prize)})`;
+  log(state, outcome, won ? 'good' : 'info', 'star');
+  if (won) recordGazette(state, `Cup Glory: ${state.name || 'M’mudzi'} Beats ${rival}!`, `Final score ${homeGoals}–${awayGoals} sends fans dancing down the market road.`, 'sport');
+  return { ok: true, result: state.lastCupResult, outcome };
+}
+
+export function recordGazette(state, headline, sub, tag = 'news') {
+  state.gazette ||= [];
+  const cleanHead = String(headline || '').trim().slice(0, 90);
+  if (!cleanHead) return;
+  if (state.gazette[0]?.headline === cleanHead) return;
+  state.gazette.unshift({
+    id: state.nextId++,
+    year: state.year || 1,
+    month: state.month ?? 0,
+    headline: cleanHead,
+    sub: String(sub || '').trim().slice(0, 180),
+    tag,
+  });
+  state.gazette.length = Math.min(state.gazette.length, 16);
+}
+
+export function getGazetteIssues(state) {
+  const issues = Array.isArray(state?.gazette) ? [...state.gazette] : [];
+  for (const story of state?.lifeStories || []) {
+    if (issues.some((g) => g.headline === story.title)) continue;
+    issues.push({
+      id: story.id || issues.length + 1,
+      year: story.year || 1,
+      month: story.month ?? 0,
+      headline: story.title,
+      sub: story.detail,
+      tag: story.kind || 'people',
+    });
+  }
+  return issues
+    .sort((a, b) => (b.year - a.year) || (b.month - a.month) || ((b.id || 0) - (a.id || 0)))
+    .slice(0, 12);
+}
+
+export function plantOrchardTree(state, kind) {
+  const def = ORCHARD_TREES[kind];
+  if (!def) return { ok: false, reason: 'Unknown fruit tree' };
+  if (!countDone(state, 'homestead')) return { ok: false, reason: 'Build the Chief’s Homestead first' };
+  state.orchard ||= [];
+  if (state.orchard.length >= 6) return { ok: false, reason: 'Courtyard orchard is full (6 trees max)' };
+  if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
+  state.money -= def.cost;
+  state.orchard.push({ kind, year: state.year || 1 });
+  refresh(state);
+  log(state, `Planted a ${def.name} in the Chief’s Homestead!`, 'good', 'forest');
+  if (state.orchard.length === 1) {
+    recordGazette(state, `First Orchard Sapling at Chief’s Courtyard`, `${def.name} takes root beside the verandah to shade and nourish the village.`, 'garden');
+  }
+  return { ok: true, tree: def };
+}
+
+export function adoptPet(state, kind) {
+  const def = HOMESTEAD_PETS[kind];
+  if (!def) return { ok: false, reason: 'Unknown courtyard animal' };
+  if (!countDone(state, 'homestead')) return { ok: false, reason: 'Build the Chief’s Homestead first' };
+  state.pets ||= [];
+  if (state.pets.includes(kind)) return { ok: false, reason: `Already keeping a ${def.name}` };
+  if (state.money < def.cost) return { ok: false, reason: 'Not enough kwacha' };
+  state.money -= def.cost;
+  state.pets.push(kind);
+  refresh(state);
+  log(state, `Welcomed ${def.name} to the Chief’s Homestead!`, 'good', 'star');
+  return { ok: true, pet: def };
+}
+
+export function favorForVillager(job = 'Farmer') {
+  return VILLAGER_FAVORS.find((f) => f.jobs.includes(job)) || VILLAGER_FAVORS[0];
+}
+
+export function completeVillagerFavor(state, favorId, villagerName = 'Neighbour') {
+  const def = VILLAGER_FAVORS.find((f) => f.id === favorId) || VILLAGER_FAVORS[0];
+  if (!def) return { ok: false, reason: 'No errand available' };
+  if ((state.favorsThisMonth || 0) >= 3) {
+    return { ok: false, reason: 'Neighbours are rested for this month (3/3 favours complete)' };
+  }
+  if (def.money) state.money += def.money;
+  if (def.maize) addStock(state, 'maize', def.maize);
+  if (def.forest) state.forest = clamp((state.forest || 70) + def.forest);
+  if (def.health) state.health = clamp((state.health || 60) + def.health);
+  state.favorsDone = (state.favorsDone || 0) + 1;
+  state.favorsThisMonth = (state.favorsThisMonth || 0) + 1;
+  state.favorWarmth = Math.min(6, (state.favorWarmth || 0) + 2);
+  refresh(state);
+  log(state, `Helped ${villagerName}: ${def.title} (${def.rewardDesc})`, 'good', 'people');
+  return { ok: true, favor: def, remaining: Math.max(0, 3 - state.favorsThisMonth) };
+}
+
+export function enterHarvestShow(state, category = 'maize') {
+  const def = SHOW_CATEGORIES[category];
+  if (!def) return { ok: false, reason: 'Unknown show category' };
+  if (state.lastShowYear === state.year) {
+    return { ok: false, reason: `Already entered the Year ${state.year} Harvest Show` };
+  }
+  if (state.money < def.cost) return { ok: false, reason: `Entry fee is MK ${fmt(def.cost)}` };
+  state.money -= def.cost;
+  state.lastShowYear = state.year;
+  let merit = 0;
+  if (category === 'maize') merit = (state.soil || 60) + ((state.orchard?.length || 0) * 6);
+  else if (category === 'livestock') merit = ((state.herd?.cattle || 0) * 3) + (state.herd?.goats || 0);
+  else merit = (state.happiness || 60) + (countDone(state, 'homestead') ? 14 : 0) + ((state.pets?.length || 0) * 5);
+  const roll = Math.floor(familyHash((state.seed || 265) + state.year * 29 + category.length * 11, 17) * 40);
+  const total = merit + roll;
+  const place = total >= 95 ? 1 : total >= 65 ? 2 : 3;
+  const prize = place === 1 ? 140000 : place === 2 ? 85000 : 55000;
+  const ribbon = place === 1 ? 'Blue 1st-Prize Ribbon' : place === 2 ? 'Red 2nd-Prize Ribbon' : 'Commendation Rosette';
+  state.money += prize;
+  if (place <= 2) state.showRibbons = (state.showRibbons || 0) + 1;
+  state.matchActive = Math.max(state.matchActive || 0, 1);
+  state.lastShowResult = { year: state.year, month: state.month, category, entry: def.name, place, ribbon, prize };
+  refresh(state);
+  const headline = `${state.name || 'M’mudzi'} Wins ${ribbon} at Harvest Show!`;
+  log(state, `${def.name}: ${ribbon} (+MK ${fmt(prize)})`, 'good', 'star');
+  recordGazette(state, headline, `Judges praised your ${def.name.toLowerCase()} with MK ${fmt(prize)} prize money.`, 'show');
+  return { ok: true, result: state.lastShowResult };
+}
+
+export function receiveNeighborGift(state, gift) {
+  if (!gift || !gift.id) return { ok: false, reason: 'Invalid visitor gift' };
+  state.claimedGiftIds ||= [];
+  if (state.claimedGiftIds.includes(gift.id)) return { ok: false, reason: 'Already collected' };
+  const def = GIFT_BASKETS[gift.kind] || GIFT_BASKETS.applause;
+  if (gift.kind === 'maize') addStock(state, 'maize', 600);
+  else if (gift.kind === 'seeds') {
+    state.fertiliser = (state.fertiliser || 0) + 6;
+    state.soil = clamp((state.soil || 70) + 3, 15, 100);
+  } else if (gift.kind === 'chambo') addStock(state, 'chambo', 250);
+  else if (gift.kind === 'kwacha') state.money += 75000;
+  else {
+    state.money += 25000;
+    state.favorWarmth = Math.min(6, (state.favorWarmth || 0) + 2);
+  }
+  state.claimedGiftIds.push(gift.id);
+  if (state.claimedGiftIds.length > 40) state.claimedGiftIds.shift();
+  refresh(state);
+  const sender = gift.fromName || 'A neighbouring chief';
+  log(state, `${sender} sent ${def.name}: "${gift.message || 'Greetings!'}"`, 'good', 'star');
+  return { ok: true, gift, def };
+}
+
+export function tickLifeStories(state) {
+  if (!Array.isArray(state.lifeStories)) state.lifeStories = [];
+  if (!Array.isArray(state.families) || !state.families.length) return;
+  const roll = familyHash(state.seed + state.year * 19 + state.month * 13, 41);
+  if (roll > 0.45) return; // roughly 5-6 memorable stories each game year
+  const idx = Math.floor(familyHash(state.seed + state.year * 37, state.month + 3) * state.families.length);
+  const fam = state.families[idx];
+  if (!fam) return;
+  const kindPick = Math.floor(familyHash(state.seed + state.month * 53, state.year + idx) * 4);
+  const familyName = fam.surname || fam.name || 'Moyo';
+  let title;
+  let detail;
+  let kind;
+  if (kindPick === 0) {
+    kind = 'promotion';
+    const badge = fam.occupation === 'Nurse' ? 'Senior Community Nurse'
+      : fam.occupation === 'Teacher' ? 'Head Teacher'
+        : fam.occupation === 'Artisan' ? 'Master Mason'
+          : fam.occupation === 'Trader' ? 'Market Chair'
+            : fam.occupation === 'Miller' ? 'Chief Millwright'
+              : 'Lead Farmer';
+    title = `${familyName} honoured as ${badge}`;
+    detail = `The ${familyName} compound shared celebratory nsima after earning recognition across the boma.`;
+    state.happiness = clamp((state.happiness || 60) + 1);
+  } else if (kindPick === 1) {
+    kind = 'wedding';
+    title = `Wedding bells for the ${familyName} family`;
+    detail = `Two compounds joined hands with chitenje dances and drums.`;
+    if (state.housing > state.pop + 2) {
+      fam.members += 2;
+      state.pop += 2;
+    }
+  } else if (kindPick === 2) {
+    kind = 'graduation';
+    title = `${familyName} youth completes studies`;
+    detail = countDone(state, 'school') || countDone(state, 'brickschool') || countDone(state, 'secondary')
+      ? 'A proud graduate brings fresh numeracy and bookkeeping back to the village.'
+      : 'Elders praised evening reading under the lamp.';
+    state.education = clamp((state.education || 30) + 1);
+  } else {
+    kind = 'letter';
+    title = `Homecoming letter to ${familyName}`;
+    detail = 'Cousins in Lilongwe sent a warm greeting and MK 25,000 towards school fees.';
+    state.money += 25000;
+  }
+  const story = {
+    id: state.nextId++,
+    year: state.year,
+    month: state.month,
+    familyId: fam.id,
+    familyName,
+    title,
+    detail,
+    kind,
+  };
+  state.lifeStories.unshift(story);
+  state.lifeStories.length = Math.min(state.lifeStories.length, 18);
+  log(state, title, 'info', 'people');
 }
 
 export function techStatus(state, key) {
@@ -1515,7 +2237,14 @@ function researchProgress(state) {
 
 function baseState(seed) {
   return {
-    version: SAVE_VERSION, seed, nextId: 1, tier: 1, year: 1, month: 10, won: false,
+    version: SAVE_VERSION, seed, nextId: 1, tier: 1, year: 1, month: 10, monthProgress: 0, won: false,
+    biome: 'valley', mapSeed: 0, motto: 'Warm Heart of the Valley',
+    tradeRoutes: [], petitionsAsked: [], pendingPetition: null,
+    autoSteward: false, matchActive: 0,
+    dailyDay: '', dailyTask: null, caravanDeal: null, dailyStreak: 0,
+    cups: 0, lastCupResult: null, festivalMonth: -1, festivalYear: 0, lifeStories: [],
+    orchard: [], pets: [], showRibbons: 0, lastShowYear: 0, lastShowResult: null,
+    favorsDone: 0, favorsThisMonth: 0, favorWarmth: 0, claimedGiftIds: [], gazette: [],
     pop: 240, popDelta: 0, money: 1500000, debt: 0, bricks: 0, fertiliser: 12, vouchers: 26, fuel: 0,
     stock: { maize: 2400, tobacco: 0, groundnuts: 0, soya: 0, cotton: 0, sunflower: 0, chambo: 0 },
     prices: { maize: 1, tobacco: 1, groundnuts: 1, soya: 1, cotton: 1, sunflower: 1, chambo: 1 },
@@ -1524,7 +2253,7 @@ function baseState(seed) {
     harvested: 0, lastIncome: 0, lastUpkeep: 0, millDry: false,
     buildings: [], roads: [], bridges: [], log: [],
     herd: { cattle: 10, goats: 24, chickens: 50 },
-    families: [], migration: 0, emigration: 0, remittances: 0, coverage: {}, staffRatio: 1,
+    families: [], migration: 0, emigration: 0, remittances: 0, householdTax: 0, coverage: {}, staffRatio: 1,
     materials: { poles: 60, cement: 12, iron: 6 }, specialists: {}, civic: {}, pins: [],
     monumentAge: 0, wonderVictory: false, campaign: null,
     tech: [], research: null,
@@ -1539,6 +2268,39 @@ export function migrate(data) {
   if (!data || typeof data !== 'object' || typeof data.year !== 'number') return null;
   const base = baseState(data.seed ?? 265);
   const out = { ...base, ...data };
+  out.biome = BIOMES[data.biome] ? data.biome : 'valley';
+  out.mapSeed = Number.isFinite(data.mapSeed) ? Math.round(data.mapSeed) : 0;
+  out.motto = typeof data.motto === 'string' && data.motto.trim() ? data.motto.trim().slice(0, 80) : base.motto;
+  out.tradeRoutes = Array.isArray(data.tradeRoutes) ? [...new Set(data.tradeRoutes.filter((k) => TRADE_ROUTES[k]))] : [];
+  out.petitionsAsked = Array.isArray(data.petitionsAsked) ? data.petitionsAsked : [];
+  out.pendingPetition = typeof data.pendingPetition === 'string' && PETITION_EVENTS.some((p) => p.id === data.pendingPetition)
+    ? data.pendingPetition : null;
+  out.autoSteward = Boolean(data.autoSteward);
+  out.matchActive = Math.max(0, Math.round(Number(data.matchActive) || 0));
+  out.dailyDay = typeof data.dailyDay === 'string' ? data.dailyDay.slice(0, 20) : '';
+  out.dailyTask = data.dailyTask && DAILY_TASKS.some((t) => t.id === data.dailyTask.id)
+    ? { id: data.dailyTask.id, claimed: Boolean(data.dailyTask.claimed) } : null;
+  out.caravanDeal = data.caravanDeal && CARAVAN_DEALS.some((d) => d.id === data.caravanDeal.id)
+    ? { id: data.caravanDeal.id, bought: Boolean(data.caravanDeal.bought) } : null;
+  out.dailyStreak = Math.max(0, Math.round(Number(data.dailyStreak) || 0));
+  out.cups = Math.max(0, Math.round(Number(data.cups) || 0));
+  out.lastCupResult = data.lastCupResult && typeof data.lastCupResult === 'object' ? data.lastCupResult : null;
+  out.festivalMonth = Number.isFinite(data.festivalMonth) ? Math.round(data.festivalMonth) : -1;
+  out.festivalYear = Number.isFinite(data.festivalYear) ? Math.round(data.festivalYear) : 0;
+  out.lifeStories = Array.isArray(data.lifeStories) ? data.lifeStories.slice(0, 18) : [];
+  out.orchard = Array.isArray(data.orchard)
+    ? data.orchard.filter((t) => t && ORCHARD_TREES[t.kind]).slice(0, 6).map((t) => ({ kind: t.kind, year: Number(t.year) || 1 }))
+    : [];
+  out.pets = Array.isArray(data.pets) ? [...new Set(data.pets.filter((k) => HOMESTEAD_PETS[k]))] : [];
+  out.showRibbons = Math.max(0, Math.round(Number(data.showRibbons) || 0));
+  out.lastShowYear = Math.max(0, Math.round(Number(data.lastShowYear) || 0));
+  out.lastShowResult = data.lastShowResult && typeof data.lastShowResult === 'object' ? data.lastShowResult : null;
+  out.favorsDone = Math.max(0, Math.round(Number(data.favorsDone) || 0));
+  out.favorsThisMonth = Math.max(0, Math.min(3, Math.round(Number(data.favorsThisMonth) || 0)));
+  out.favorWarmth = Math.max(0, Math.min(6, Math.round(Number(data.favorWarmth) || 0)));
+  out.claimedGiftIds = Array.isArray(data.claimedGiftIds) ? data.claimedGiftIds.filter((id) => typeof id === 'string').slice(-40) : [];
+  out.gazette = Array.isArray(data.gazette) ? data.gazette.filter((g) => g && typeof g.headline === 'string').slice(0, 16) : [];
+  out.monthProgress = Number.isFinite(data.monthProgress) ? clamp(data.monthProgress, 0, 0.999999) : 0;
   out.stock = { ...base.stock, ...(data.stock || {}) };
   out.prices = { ...base.prices, ...(data.prices || {}) };
   out.policies = { ...base.policies, ...(data.policies || {}) };
@@ -1597,14 +2359,26 @@ const TRADING_CENTRE = [
   ['school', 39, 30], ['woodlot', 45, 34], ['kraal', 15, 2],
 ];
 
-export function createGame(scenario = 'centre', seed = 265, opts = {}) {
+export function createGame(scenario = 'village', seed = 265, opts = {}) {
   const state = baseState(seed);
+  state.biome = BIOMES[opts?.biome] ? opts.biome : 'valley';
+  state.mapSeed = Number.isFinite(opts?.mapSeed) ? Math.round(opts.mapSeed) : 0;
+  state.autoSteward = Boolean(opts?.autoSteward);
   const relaxed = Boolean(opts?.relaxed);
   state.relaxed = relaxed;
   const villageStart = scenario === 'village' || scenario === 'drought'
     || scenario === 'floodplain' || scenario === 'campaign';
   const layout = villageStart ? VILLAGE : TRADING_CENTRE;
-  for (const [type, x, z, crop] of layout) addBuilding(state, type, x, z, crop ? { crop } : {});
+  for (const [type, x, z, crop] of layout) {
+    if (state.biome === 'valley' && !state.mapSeed) {
+      addBuilding(state, type, x, z, crop ? { crop } : {});
+    } else if (canPlace(state, type, x, z, null, 0).ok) {
+      addBuilding(state, type, x, z, crop ? { crop } : {});
+    } else {
+      const alt = findClearTile(state, type, x, z);
+      if (alt) addBuilding(state, type, alt.x, alt.z, crop ? { crop } : {});
+    }
+  }
   if (!villageStart) {
     Object.assign(state, {
       tier: 2, year: 4, pop: 1420, popDelta: 42, money: 2840000, bricks: 9000, fertiliser: 48,
@@ -1612,7 +2386,8 @@ export function createGame(scenario = 'centre', seed = 265, opts = {}) {
     });
     Object.assign(state.stock, { maize: 12400, tobacco: 1800, groundnuts: 900, chambo: 150 });
     Object.assign(state.herd, { cattle: 18, goats: 40, chickens: 90 });
-    addBuilding(state, 'hall', 45, 29, { progress: 0.45 });
+    const hallSpot = canPlace(state, 'hall', 45, 29, null, 0).ok ? { x: 45, z: 29 } : findClearTile(state, 'hall', 45, 29);
+    if (hallSpot) addBuilding(state, 'hall', hallSpot.x, hallSpot.z, { progress: 0.45 });
   }
   if (scenario === 'drought') {
     Object.assign(state, { difficulty: 'drought', droughtRisk: 0.7, floodRisk: 0.05, money: 1200000 });
@@ -1646,6 +2421,14 @@ export function createGame(scenario = 'centre', seed = 265, opts = {}) {
     log(state, 'Maize Mill fuel low', 'warn', 'fire');
     log(state, 'Rainy season has arrived', 'info', 'rain');
   }
+  recordGazette(
+    state,
+    villageStart ? 'M’mudzi Raises Chief’s Standard' : 'Trading Centre Bustles at Dawn',
+    villageStart
+      ? 'Families gather around warm cooking fires with full baskets of seed maize.'
+      : 'Brick shops, bicycles and granaries keep the regional crossroads humming.',
+    'founding',
+  );
   // Relaxed is a gentler way to pass the time, not a different economy: fewer
   // hazards and a fuller granary give new players room to learn at their pace.
   if (relaxed) {
@@ -1661,16 +2444,41 @@ export function createGame(scenario = 'centre', seed = 265, opts = {}) {
 // snapshot must not be able to wedge the simulation with NaN or ghost buildings.
 const SCALARS = ['pop', 'popDelta', 'money', 'debt', 'bricks', 'fertiliser', 'vouchers', 'fuel',
   'soil', 'forest', 'hunger', 'ganyu', 'drive', 'transport', 'plough', 'energy', 'tier', 'year',
-  'month', 'harvested', 'lastIncome', 'lastUpkeep', 'nextId', 'seed'];
-const FLAGS = ['won', 'drought', 'armyworm', 'irrigation', 'microfinance', 'paved', 'millDry', 'relaxed'];
+  'month', 'monthProgress', 'harvested', 'lastIncome', 'lastUpkeep', 'nextId', 'seed', 'mapSeed', 'matchActive',
+  'dailyStreak', 'cups', 'festivalMonth', 'festivalYear', 'showRibbons', 'lastShowYear', 'favorsDone',
+  'favorsThisMonth', 'favorWarmth'];
+const FLAGS = ['won', 'drought', 'armyworm', 'irrigation', 'microfinance', 'paved', 'millDry', 'relaxed', 'autoSteward'];
 const STEPS = { transport: TRANSPORT, plough: PLOUGH, energy: ENERGY };
 
 export function loadGame(data) {
   if (!data || typeof data !== 'object' || data.version !== SAVE_VERSION) return null;
   const base = baseState(Number.isFinite(data.seed) ? data.seed : 265);
   const out = { ...base, ...data };
+  out.biome = BIOMES[data.biome] ? data.biome : 'valley';
+  out.motto = typeof data.motto === 'string' && data.motto.trim() ? data.motto.trim().slice(0, 80) : base.motto;
+  out.tradeRoutes = Array.isArray(data.tradeRoutes) ? [...new Set(data.tradeRoutes.filter((k) => TRADE_ROUTES[k]))] : [];
+  out.petitionsAsked = Array.isArray(data.petitionsAsked) ? data.petitionsAsked : [];
+  out.pendingPetition = typeof data.pendingPetition === 'string' && PETITION_EVENTS.some((p) => p.id === data.pendingPetition)
+    ? data.pendingPetition : null;
+  out.dailyDay = typeof data.dailyDay === 'string' ? data.dailyDay.slice(0, 20) : '';
+  out.dailyTask = data.dailyTask && DAILY_TASKS.some((t) => t.id === data.dailyTask.id)
+    ? { id: data.dailyTask.id, claimed: Boolean(data.dailyTask.claimed) } : null;
+  out.caravanDeal = data.caravanDeal && CARAVAN_DEALS.some((d) => d.id === data.caravanDeal.id)
+    ? { id: data.caravanDeal.id, bought: Boolean(data.caravanDeal.bought) } : null;
+  out.lastCupResult = data.lastCupResult && typeof data.lastCupResult === 'object' ? data.lastCupResult : null;
+  out.lifeStories = Array.isArray(data.lifeStories)
+    ? data.lifeStories.filter((s) => s && typeof s.title === 'string').slice(0, 18) : [];
+  out.orchard = Array.isArray(data.orchard)
+    ? data.orchard.filter((t) => t && ORCHARD_TREES[t.kind]).slice(0, 6).map((t) => ({ kind: t.kind, year: Number(t.year) || 1 }))
+    : [];
+  out.pets = Array.isArray(data.pets) ? [...new Set(data.pets.filter((k) => HOMESTEAD_PETS[k]))] : [];
+  out.lastShowResult = data.lastShowResult && typeof data.lastShowResult === 'object' ? data.lastShowResult : null;
+  out.claimedGiftIds = Array.isArray(data.claimedGiftIds) ? data.claimedGiftIds.filter((id) => typeof id === 'string').slice(-40) : [];
+  out.gazette = Array.isArray(data.gazette) ? data.gazette.filter((g) => g && typeof g.headline === 'string').slice(0, 16) : [];
   for (const key of SCALARS) if (!Number.isFinite(out[key])) out[key] = base[key];
   for (const key of FLAGS) out[key] = Boolean(out[key]);
+  out.favorsThisMonth = Math.min(3, Math.max(0, Math.round(out.favorsThisMonth)));
+  out.favorWarmth = Math.min(6, Math.max(0, Math.round(out.favorWarmth)));
   for (const [key, list] of Object.entries(STEPS)) {
     out[key] = Math.min(list.length - 1, Math.max(0, Math.round(out[key])));
   }
@@ -1684,6 +2492,7 @@ export function loadGame(data) {
     out.prices[key] = clamp(out.prices[key], 0.5, 2);
   }
   out.month = Math.min(11, Math.max(0, Math.round(out.month)));
+  out.monthProgress = clamp(out.monthProgress, 0, 0.999999);
   out.year = Math.max(1, Math.round(out.year));
   out.tier = Math.min(TIERS.length, Math.max(1, Math.round(out.tier)));
   out.pop = Math.max(20, Math.round(out.pop));

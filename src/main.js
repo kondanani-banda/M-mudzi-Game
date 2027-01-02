@@ -1,15 +1,32 @@
 import './style.css';
 import * as sim from './sim/game.js';
-import { BUILDINGS, MONTHS, ROAD_DEFS, isRainy, TRANSPORT } from './sim/data.js';
+import { BUILDINGS, GIFT_BASKETS, GREETING_PRESETS, MONTHS, ROAD_DEFS, isRainy, TRANSPORT, TRADE_ROUTES } from './sim/data.js';
 import { World } from './render/scene.js';
 import { Agents } from './render/agents.js';
 import { Sound } from './render/audio.js';
 import { PerfGovernor, QUALITY, detectTier } from './render/perf.js';
-import { HUD } from './ui/hud.js';
-import { isRoadType, needsPaintLock, placementTap, isTwoFingerCancel } from './ui/touch.js';
+import { HUD, GUIDE_STEPS } from './ui/hud.js';
+import { isRoadType, isTouchPointerEvent, needsPaintLock, placementTap, isTwoFingerCancel } from './ui/touch.js';
 import { drawMinimap } from './ui/minimap.js';
+import {
+  subscribeAuth,
+  signInWithGoogle,
+  logOut,
+  saveGameToCloud,
+  listCloudSaves,
+  loadCloudSave,
+  deleteCloudSave,
+  publishPublicVillage,
+  listPublicVillages,
+  loadPublicVillage,
+  unpublishPublicVillage,
+  sendVillageGift,
+  listVillageGifts,
+  markVillageGiftClaimed,
+} from './cloud/firebase.js';
 
 const SAVE_KEY = 'mmudzi-save';
+const LAST_SLOT_KEY = 'mmudzi-last-slot';
 const SLOT_COUNT = 3;
 const slotKey = (n) => (n === 1 ? SAVE_KEY : `${SAVE_KEY}-${n}`);
 // v2: the first release stored the automatically chosen tier under the old
@@ -19,23 +36,142 @@ const MODE_KEY = 'mmudzi-simple';
 const PACE_KEY = 'mmudzi-pace';
 const THEME_KEY = 'mmudzi-theme';
 const FPS_KEY = 'mmudzi-fps';
-const MONTH_SECONDS = 20;
+const GUIDE_KEY = 'mmudzi-guide-done';
+const BIOME_KEY = 'mmudzi-biome';
+const STEWARD_KEY = 'mmudzi-steward';
+const SKY_KEY = 'mmudzi-sky';
+const SKY_CYCLE = ['auto', 'dawn', 'noon', 'sunset', 'night'];
+const SKY_LABELS = { auto: 'Auto cycle', dawn: 'Golden dawn', noon: 'Bright noon', sunset: 'Warm sunset', night: 'Starry night market' };
+const RADIO_LABELS = { off: 'Off', mbira: 'Mbira thumb piano', guitar: 'Acoustic guitar', rain_roof: 'Tin-roof rain' };
+export const MONTH_SECONDS = 86400; // 1 real day (24 hours) = 1 game month at 1x speed
 
-let state = sim.createGame('centre');
+const initialBiome = storage(() => localStorage.getItem(BIOME_KEY) || 'valley', 'valley');
+const initialSteward = storage(() => localStorage.getItem(STEWARD_KEY) === '1', false);
+
+let state = sim.createGame('village', 265, {
+  relaxed: storage(() => localStorage.getItem(PACE_KEY) === 'classic' ? 'classic' : 'relaxed', 'relaxed') === 'relaxed',
+  biome: initialBiome,
+  mapSeed: 0,
+  autoSteward: initialSteward,
+});
 const ui = {
   speed: 1, mapMode: 'map', lens: null, selection: null, placing: null, moving: null, removing: null, hover: null,
   tip: '', monthProgress: 0, slot: 1, undo: [], tradeOrder: null, zen: false, orbit: false, follow: false, followIndex: 0, placeRot: 0,
+  guideStep: null,
   simple: storage(() => localStorage.getItem(MODE_KEY) !== '0', true),
   pace: storage(() => localStorage.getItem(PACE_KEY) === 'classic' ? 'classic' : 'relaxed', 'relaxed'),
   theme: storage(() => localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark', 'dark'),
   showFps: storage(() => localStorage.getItem(FPS_KEY) === '1', false),
+  biome: initialBiome,
+  mapSeed: 0,
+  autoSteward: initialSteward,
+  skyMode: storage(() => localStorage.getItem(SKY_KEY) || 'auto', 'auto'),
+  radioMode: 'off',
+  user: null,
+  cloudSaves: [null, null, null],
+  cloudBusy: false,
+  publicVillages: [],
+  visiting: null,
+  visitingReturn: null,
+  incomingGifts: [],
+  visitingGifts: [],
+  hudDirty: true,
+  hoverDirty: false,
+  bubblesDirty: true,
   touch: Boolean(window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : navigator.maxTouchPoints > 0),
   keepPlacing: false, placeConfirm: false, previewTile: null,
 };
 let started = false;
 let toast = { text: '', until: 0 };
+let fsDismissed = false;
 
 const stage = document.getElementById('stage');
+
+function isFullscreen() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement);
+}
+function isStandaloneApp() {
+  try {
+    return Boolean(
+      window.matchMedia?.('(display-mode: fullscreen)').matches
+      || window.matchMedia?.('(display-mode: standalone)').matches
+      || navigator.standalone === true,
+    );
+  } catch {
+    return false;
+  }
+}
+function enterFullscreen() {
+  if (isFullscreen() || isStandaloneApp()) return Promise.resolve(true);
+  const el = document.documentElement;
+  const req = el?.requestFullscreen || el?.webkitRequestFullscreen || el?.mozRequestFullScreen || el?.msRequestFullscreen;
+  if (typeof req !== 'function') return Promise.resolve(false);
+  try {
+    const res = req === el.requestFullscreen
+      ? req.call(el, { navigationUI: 'hide' })
+      : req.call(el);
+    return Promise.resolve(res).then(() => true).catch(() => {
+      // Some older browsers reject the options object; retry without arguments.
+      if (req === el.requestFullscreen) {
+        try { return Promise.resolve(req.call(el)).then(() => true).catch(() => false); } catch { return false; }
+      }
+      return false;
+    });
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+function exitFullscreen() {
+  const exit = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+  if (typeof exit !== 'function') return Promise.resolve(false);
+  try {
+    return Promise.resolve(exit.call(document)).then(() => true).catch(() => false);
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+function toggleFullscreen() {
+  if (isFullscreen()) {
+    fsDismissed = true;
+    exitFullscreen().then(() => {
+      hud.setFullscreen(isFullscreen());
+      world.resize();
+      hud.refreshLayout();
+    });
+  } else {
+    fsDismissed = false;
+    enterFullscreen().then((ok) => {
+      hud.setFullscreen(isFullscreen());
+      if (!ok && !isStandaloneApp()) {
+        notify('Fullscreen is not available in this browser view — try adding to Home Screen');
+      }
+      world.resize();
+      hud.refreshLayout();
+    });
+  }
+}
+function syncFullscreenUi() {
+  const active = isFullscreen();
+  hud.setFullscreen(active);
+  world.resize();
+  hud.refreshLayout();
+}
+function maybeAutoFullscreen(e) {
+  if (fsDismissed || isFullscreen() || isStandaloneApp()) return;
+  const t = e?.target;
+  if (t && t.closest) {
+    if (t.closest('input, select, textarea, [data-action="fullscreen"], [data-action="googleSignIn"], [data-action="googleAuth"], [data-action="export"], [data-action="import"]')) {
+      return;
+    }
+  }
+  enterFullscreen().then((ok) => {
+    if (ok) {
+      hud.setFullscreen(true);
+      world.resize();
+      hud.refreshLayout();
+    }
+  });
+}
 
 function storage(fn, fallback) {
   try { return fn(); } catch { return fallback; }
@@ -74,10 +210,31 @@ try {
 }
 const agents = new Agents(world);
 const sound = new Sound();
+ui.radioMode = sound.radioMode || 'off';
 const hud = new HUD(document.getElementById('hud'), { action, unlock: () => sound.unlock() });
 hud.setSimple(ui.simple);
 hud.setTheme(ui.theme);
-const menuOpts = () => ({ simple: ui.simple, pace: ui.pace, theme: ui.theme, showAnnual: state.showAnnualReport, showFps: ui.showFps, villageName: state.name || 'M’mudzi' });
+hud.setUser(ui.user);
+world.setSkyMode?.(ui.skyMode);
+hud.setSky?.(ui.skyMode);
+hud.setRadio?.(ui.radioMode);
+const menuOpts = () => ({
+  simple: ui.simple,
+  pace: ui.pace,
+  theme: ui.theme,
+  showAnnual: state.showAnnualReport,
+  showFps: ui.showFps,
+  villageName: state.name || 'M’mudzi',
+  motto: state.motto || 'Warm Heart of the Valley',
+  biome: ui.biome,
+  mapSeed: ui.mapSeed,
+  autoSteward: state.autoSteward ?? ui.autoSteward,
+  user: ui.user,
+  cloudSaves: ui.cloudSaves,
+  cloudBusy: ui.cloudBusy,
+  publicVillages: ui.publicVillages,
+  visiting: ui.visiting,
+});
 const readSlot = (n) => storage(() => JSON.parse(localStorage.getItem(slotKey(n))), null);
 const hasSave = () => Array.from({ length: SLOT_COUNT }, (_, i) => i + 1)
   .some((n) => storage(() => Boolean(localStorage.getItem(slotKey(n))), false));
@@ -87,14 +244,88 @@ function slotSummary(n) {
   const label = data.name ? `${data.name} · ` : '';
   return `${label}Year ${data.year}, ${sim.fmt(data.pop ?? 0)} people, Tier ${data.tier ?? 1}${data.relaxed ? ' · Relaxed' : ''}${data.difficulty && data.difficulty !== 'normal' ? ` · ${data.difficulty}` : ''}`;
 }
+function cloudSummaryText(s) {
+  if (!s || typeof s.year !== 'number') return 'Empty';
+  const label = s.name ? `${s.name} · ` : '';
+  return `${label}Year ${s.year}, ${sim.fmt(s.pop ?? 0)} people, Tier ${s.tier ?? 1}`;
+}
+function isMenuOpen() {
+  return !hud.$('#modal').hidden && hud.modalKind === 'menu';
+}
+function reopenMenuIfOpen() {
+  if (isMenuOpen()) {
+    hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
+  }
+}
+async function refreshCloudSaves() {
+  if (!ui.user) {
+    ui.cloudSaves = [null, null, null];
+    reopenMenuIfOpen();
+    return;
+  }
+  ui.cloudBusy = true;
+  reopenMenuIfOpen();
+  try {
+    ui.cloudSaves = await listCloudSaves(ui.user);
+  } catch {
+    ui.cloudSaves = [null, null, null];
+  } finally {
+    ui.cloudBusy = false;
+    reopenMenuIfOpen();
+  }
+}
+async function refreshNeighbors() {
+  try {
+    ui.publicVillages = (await listPublicVillages(12)) || [];
+  } catch {
+    ui.publicVillages = [];
+  }
+  reopenMenuIfOpen();
+}
+async function refreshIncomingGifts() {
+  if (!ui.user?.uid) {
+    ui.incomingGifts = [];
+    return;
+  }
+  try {
+    const list = (await listVillageGifts(ui.user.uid, 16)) || [];
+    const claimed = new Set(state.claimedGiftIds || []);
+    ui.incomingGifts = list.filter((g) => !g.claimed && !claimed.has(g.id));
+  } catch {
+    ui.incomingGifts = [];
+  }
+}
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+try {
+  subscribeAuth((user) => {
+    ui.user = user || null;
+    hud.setUser(ui.user);
+    if (ui.user) {
+      refreshCloudSaves();
+      refreshNeighbors();
+      refreshIncomingGifts();
+    } else {
+      ui.cloudSaves = [null, null, null];
+      ui.incomingGifts = [];
+      reopenMenuIfOpen();
+    }
+  });
+} catch { /* ignore when Firebase Auth is unavailable (e.g. unit test DOM) */ }
 
 function save(quiet, slot = ui.slot) {
-  const ok = storage(() => (localStorage.setItem(slotKey(slot), JSON.stringify(state)), true), false);
+  if (ui.visiting) {
+    if (!quiet) notify('Return home to save your own village');
+    return;
+  }
+  const ok = storage(() => (localStorage.setItem(slotKey(slot), JSON.stringify(state)), localStorage.setItem(LAST_SLOT_KEY, String(slot)), true), false);
   if (!quiet) notify(ok ? `Game saved to slot ${slot}` : 'Saving is blocked in this browser');
 }
 
 function notify(text) {
   toast = { text, until: performance.now() + 2600 };
+  ui.hudDirty = true;
 }
 
 // Declared before anything can touch them: applyQuality() runs during module
@@ -102,6 +333,8 @@ function notify(text) {
 // that takes the whole game with it (a blank screen, no message).
 let worldDirty = false;
 let worldBusy = false;
+let cachedHasMill = false;
+let cachedMarketSpot = [28, 22];
 // Counted so one broken system costs frames, never the whole loop.
 let loopErrors = 0;
 
@@ -211,6 +444,7 @@ const BUBBLE_ICONS = {
 const activeBubbles = new Map(); // key -> { el, x, y, z }
 let sinceBubbles = 1;
 function refreshBubbles() {
+  ui.bubblesDirty = false;
   if (!started || ui.zen || !hud.$('#modal').hidden) {
     for (const entry of activeBubbles.values()) entry.el.remove();
     activeBubbles.clear();
@@ -280,6 +514,31 @@ function refreshBubbles() {
   }
 }
 
+// Subtle floating ambient NPC chatter bubbles above walking villagers (max 2 at a time).
+const chatterLayer = document.createElement('div');
+chatterLayer.id = 'chatter';
+document.body.append(chatterLayer);
+const activeChatter = []; // { el, name, x, z, age, life }
+let sinceChatter = 2.5;
+function clearChatter() {
+  while (activeChatter.length) activeChatter.pop().el.remove();
+}
+function spawnChatter() {
+  if (!started || ui.zen || !hud.$('#modal').hidden || activeChatter.length >= 2) return;
+  const sample = agents.sampleChatter?.(state);
+  if (!sample || activeChatter.some((c) => c.name === sample.name)) return;
+  const el = document.createElement('div');
+  el.className = 'chatter-bubble';
+  const who = document.createElement('strong');
+  who.textContent = sample.name;
+  const msg = document.createElement('span');
+  msg.textContent = sample.text;
+  el.append(who, msg);
+  chatterLayer.append(el);
+  const villager = agents.villagers?.find((x) => x.name === sample.name) || null;
+  activeChatter.push({ el, name: sample.name, villager, x: sample.x, z: sample.z, age: 0, life: 4.6 });
+}
+
 // Occasional live trader mini-orders for SimCity BuildIt–style short-term momentum.
 const ORDER_TRADERS = ['Boma Trader', 'Lilongwe Buyer', 'Market Chair', 'Kasungu Broker'];
 let nextOrderIn = 18;
@@ -310,15 +569,13 @@ function triggerPlaceEffect(type, x, z, rot = 0) {
   world.pulse?.(x, z, d.w, d.h, ROAD_DEFS[type] ? '#e6c594' : '#52e06a');
 }
 function marketSpot() {
-  const m = state.buildings.find((b) => b.type === 'market' || b.type === 'stalls' || b.type === 'auction' || b.type === 'chigayo');
-  if (!m) return [28, 22];
-  const d = sim.buildingDef(m.type);
-  return [m.x + d.w / 2, m.z + d.h / 2];
+  return cachedMarketSpot;
 }
 
 function applyQuality(tier, quality) {
   world.setQuality(quality);
   agents.setLimits(quality);
+  agents.setShadows?.(quality.pixelRatio > 1 || quality.treeShadows);
   badge.dataset.tier = tier;
   badge.dataset.pinned = pinned ? '1' : '0';
   refreshWorld();
@@ -343,10 +600,17 @@ badge.addEventListener('click', () => {
   notify(pinned ? `Graphics fixed to ${pinned}` : 'Graphics set to automatic');
 });
 
-// A hidden tab only produces meaningless frame times.
+// A hidden tab only produces meaningless frame times; flush progress before hiding.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) governor.pause();
-  else if (!pinned) governor.resume();
+  if (document.hidden) {
+    governor.pause();
+    if (started) save(true);
+  } else if (!pinned) {
+    governor.resume();
+  }
+});
+window.addEventListener('pagehide', () => {
+  if (started) save(true);
 });
 // A lost context (GPU reset, driver hiccup) should recover instead of freezing.
 world.renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -360,15 +624,28 @@ world.renderer.domElement.addEventListener('webglcontextrestored', () => {
   refreshWorld();
 });
 
-function begin(next, slot = ui.slot) {
+function begin(next, slot = ui.slot, { visiting = null } = {}) {
   state = next;
   ui.slot = slot;
+  if (!visiting) storage(() => localStorage.setItem(LAST_SLOT_KEY, String(slot)), null);
+  ui.visiting = visiting;
+  if (!visiting) ui.visitingReturn = null;
   started = true;
+  if (state.autoSteward == null) state.autoSteward = ui.autoSteward;
+  if (!visiting) sim.refreshDailyEvents?.(state, todayKey());
+  ui.biome = state.biome || 'valley';
+  ui.mapSeed = state.mapSeed || 0;
   Object.assign(ui, {
-    speed: 1, lens: null, selection: null, placing: null, removing: null, monthProgress: 0, undo: [],
+    speed: visiting ? 0 : 1, lens: null, selection: null, placing: null, removing: null,
+    monthProgress: Number.isFinite(next.monthProgress) ? Math.max(0, Math.min(0.999999, next.monthProgress)) : 0,
+    undo: [],
     keepPlacing: false, placeConfirm: false, previewTile: null, tradeOrder: null, placeRot: 0, follow: false,
+    visitingGifts: [],
   });
   nextOrderIn = 18;
+  clearChatter();
+  world.setGeography?.(ui.biome, ui.mapSeed);
+  agents.setGeography?.(ui.biome, ui.mapSeed);
   world.setLens?.(null, next);
   syncPaintMode();
   hud.open = null;
@@ -386,6 +663,23 @@ function begin(next, slot = ui.slot) {
 // frame fulfils once, however many things changed.
 function refreshWorld() {
   worldDirty = true;
+  ui.hudDirty = true;
+  ui.bubblesDirty = true;
+  ui.hoverDirty = true;
+  let m = null;
+  let hasMill = false;
+  for (const b of state.buildings) {
+    if (b.progress < 1) continue;
+    if (b.type === 'chigayo') hasMill = true;
+    if (!m && (b.type === 'market' || b.type === 'stalls' || b.type === 'auction' || b.type === 'chigayo')) m = b;
+  }
+  cachedHasMill = hasMill && (state.power || state.fuel > 0);
+  if (m) {
+    const d = sim.buildingDef(m.type);
+    cachedMarketSpot = d ? [m.x + d.w / 2, m.z + d.h / 2] : [28, 22];
+  } else {
+    cachedMarketSpot = [28, 22];
+  }
 }
 // Returns the milliseconds spent, for the frame report.
 function syncWorld(budget) {
@@ -437,11 +731,56 @@ const attempt = (result) => {
   return result;
 };
 
+const VISIT_ALLOWED_ACTIONS = new Set([
+  'returnHome', 'postcard', 'openGiftModal', 'pickGreeting', 'sendGift', 'sendGiftWithNote',
+  'cycleSky', 'cycleRadio', 'gazette', 'mute', 'fullscreen', 'zen', 'orbit', 'follow',
+  'rotate', 'zoom', 'resetCam', 'lens', 'mapMode', 'closeModal', 'closePanel', 'closeInspect',
+  'inspectFamily', 'locateVillager', 'goto', 'menu', 'help', 'closeHelp', 'helpMode', 'mode',
+  'theme', 'fpsPref', 'googleAuth', 'googleSignIn', 'googleSignOut', 'visitNeighbor',
+  'refreshNeighbors', 'log', 'ledger', 'goals', 'start', 'load', 'loadSlot', 'cloudLoad',
+  'export', 'import', 'cancelMode', 'open',
+]);
+
 function action(name, arg) {
+  if (ui.visiting && !VISIT_ALLOWED_ACTIONS.has(name)) {
+    notify('Read-only neighbour tour — return home to manage your own village');
+    return;
+  }
   if (UNDOABLE.has(name)) snapshot();
-  const [a, b] = String(arg ?? '').split(':');
+  const rawArg = String(arg ?? '');
+  const colonIdx = rawArg.indexOf(':');
+  const a = colonIdx >= 0 ? rawArg.slice(0, colonIdx) : rawArg;
+  const b = colonIdx >= 0 ? rawArg.slice(colonIdx + 1) : '';
   switch (name) {
-    case 'start': begin(sim.createGame(arg, (Date.now() % 100000) + 1, { relaxed: ui.pace === 'relaxed' })); break;
+    case 'start':
+      begin(sim.createGame(arg, (Date.now() % 100000) + 1, {
+        relaxed: ui.pace === 'relaxed',
+        biome: ui.biome,
+        mapSeed: ui.mapSeed,
+        autoSteward: ui.autoSteward,
+      }));
+      if (arg === 'village' && !storage(() => localStorage.getItem(GUIDE_KEY) === '1', false)) ui.guideStep = 0;
+      else ui.guideStep = null;
+      break;
+    case 'guideNext':
+      if (ui.guideStep != null && ui.guideStep < GUIDE_STEPS.length - 1) ui.guideStep += 1;
+      else {
+        ui.guideStep = null;
+        storage(() => localStorage.setItem(GUIDE_KEY, '1'), null);
+      }
+      break;
+    case 'guidePrev':
+      ui.guideStep = Math.max(0, (ui.guideStep ?? 0) - 1);
+      break;
+    case 'guideSkip':
+      ui.guideStep = null;
+      storage(() => localStorage.setItem(GUIDE_KEY, '1'), null);
+      break;
+    case 'replayGuide':
+      started = true;
+      hud.modal(null);
+      ui.guideStep = 0;
+      break;
     case 'load':
     case 'loadSlot': {
       const slot = Number(arg) || 1;
@@ -456,7 +795,10 @@ function action(name, arg) {
     }
     case 'save':
     case 'saveSlot': save(false, Number(arg) || ui.slot); hud.modal(null); break;
-    case 'menu': hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts()); break;
+    case 'menu':
+      hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
+      refreshNeighbors();
+      break;
     case 'export': {
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -482,33 +824,33 @@ function action(name, arg) {
       ui.simple = arg !== 'full';
       hud.setSimple(ui.simple);
       storage(() => localStorage.setItem(MODE_KEY, ui.simple ? '1' : '0'), null);
-      if (!hud.$('#modal').hidden) hud.showMenu(hasSave(), started,
+      if (isMenuOpen()) hud.showMenu(hasSave(), started,
         Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
       break;
     case 'theme':
       ui.theme = arg === 'light' ? 'light' : 'dark';
       hud.setTheme(ui.theme);
       storage(() => localStorage.setItem(THEME_KEY, ui.theme), null);
-      if (!hud.$('#modal').hidden) hud.showMenu(hasSave(), started,
+      if (isMenuOpen()) hud.showMenu(hasSave(), started,
         Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
       break;
     case 'pace':
       ui.pace = arg === 'classic' ? 'classic' : 'relaxed';
       storage(() => localStorage.setItem(PACE_KEY, ui.pace), null);
-      hud.showMenu(hasSave(), started,
+      if (isMenuOpen()) hud.showMenu(hasSave(), started,
         Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
       break;
     case 'annualPref':
       state.showAnnualReport = arg === '1';
       save(true);
-      if (!hud.$('#modal').hidden) hud.showMenu(hasSave(), started,
+      if (isMenuOpen()) hud.showMenu(hasSave(), started,
         Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
       break;
     case 'fpsPref':
       ui.showFps = arg === '1';
       badge.hidden = !ui.showFps;
       storage(() => localStorage.setItem(FPS_KEY, ui.showFps ? '1' : '0'), null);
-      if (!hud.$('#modal').hidden) hud.showMenu(hasSave(), started,
+      if (isMenuOpen()) hud.showMenu(hasSave(), started,
         Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
       break;
     case 'log': hud.showLog(state); break;
@@ -516,6 +858,23 @@ function action(name, arg) {
     case 'goals': hud.showGoals(state); break;
     case 'annualToggle': state.showAnnualReport = false; save(true); hud.modal(null); break;
     case 'mute': hud.setMuted(sound.toggle()); break;
+    case 'fullscreen': toggleFullscreen(); break;
+    case 'cycleSky': {
+      const idx = SKY_CYCLE.indexOf(ui.skyMode);
+      ui.skyMode = SKY_CYCLE[(idx + 1) % SKY_CYCLE.length];
+      storage(() => localStorage.setItem(SKY_KEY, ui.skyMode), null);
+      world.setSkyMode?.(ui.skyMode);
+      hud.setSky?.(ui.skyMode);
+      notify(`Sky lighting: ${SKY_LABELS[ui.skyMode] || ui.skyMode}`);
+      break;
+    }
+    case 'cycleRadio': {
+      ui.radioMode = sound.cycleRadio?.() || 'off';
+      hud.setRadio?.(ui.radioMode);
+      notify(`Village Radio: ${RADIO_LABELS[ui.radioMode] || ui.radioMode}`);
+      break;
+    }
+    case 'gazette': hud.showGazette(state); break;
     case 'closeModal': started = true; hud.modal(null); break;
     case 'zen': setZen(!ui.zen); break;
     case 'orbit': setOrbit(!ui.orbit); break;
@@ -528,7 +887,7 @@ function action(name, arg) {
       void shutterFlash.offsetWidth;
       shutterFlash.classList.add('go');
       const ok = world.capturePostcard?.({
-        name: state.name || 'M’mudzi',
+        name: ui.visiting?.name || state.name || 'M’mudzi',
         year: state.year,
         monthLabel: MONTHS[state.month] || '',
         pop: state.pop,
@@ -629,6 +988,10 @@ function action(name, arg) {
       ui.placeConfirm = false;
       ui.previewTile = null;
       syncPaintMode();
+      if (ui.guideStep != null && hud.open && (GUIDE_STEPS[ui.guideStep]?.matchOpen === hud.open
+        || (ui.guideStep === 4 && (hud.open === 'council' || hud.open === 'community' || hud.open === 'civic')))) {
+        ui.guideStep += 1;
+      }
       break;
     case 'closePanel': hud.open = null; break;
     case 'closeInspect': ui.selection = null; break;
@@ -729,11 +1092,434 @@ function action(name, arg) {
       if (f) f.fertilise = !f.fertilise;
       break;
     }
+    case 'biome':
+      ui.biome = arg || 'valley';
+      storage(() => localStorage.setItem(BIOME_KEY, ui.biome), null);
+      reopenMenuIfOpen();
+      break;
+    case 'reseedBiome':
+      ui.mapSeed = ((ui.mapSeed || 0) + 1) % 999 || 1;
+      reopenMenuIfOpen();
+      break;
+    case 'toggleSteward': {
+      const nextOn = arg === '1' ? true : arg === '0' ? false : !state.autoSteward;
+      ui.autoSteward = nextOn;
+      state.autoSteward = nextOn;
+      storage(() => localStorage.setItem(STEWARD_KEY, nextOn ? '1' : '0'), null);
+      notify(nextOn ? 'Auto-Steward enabled — your village helper will handle routine chores' : 'Auto-Steward paused');
+      reopenMenuIfOpen();
+      break;
+    }
+    case 'stewardFix': {
+      snapshot();
+      const r = attempt(sim.stewardAssist(state));
+      if (r?.ok) {
+        if (r.building) {
+          const d = sim.footprint(r.building.type, r.building.rot || 0);
+          if (d) triggerPlaceEffect(r.building.type, r.building.x, r.building.z, r.building.rot || 0);
+        }
+        sound.cue(r.building ? 'build' : 'coin');
+        notify(r.text || 'Village chore handled');
+      }
+      break;
+    }
+    case 'openPetition':
+      hud.showPetition(state);
+      break;
+    case 'choosePetition': {
+      snapshot();
+      const r = attempt(sim.resolvePetition(state, Number(arg)));
+      if (r?.ok) {
+        hud.modal(null);
+        sound.cue('star');
+        notify(r.summary || 'Petition resolved');
+      }
+      break;
+    }
+    case 'inspectFamily':
+      hud.showFamily(state, arg, agents.villagers);
+      break;
+    case 'locateVillager': {
+      const v = agents.villagers.find((x) => x.name === arg);
+      if (v) {
+        world.focus(v.pos[0], v.pos[1]);
+        ui.selection = { villager: v };
+        hud.modal(null);
+      } else {
+        notify('Villager could not be located on the paths right now');
+      }
+      break;
+    }
+    case 'tradeRoute': {
+      const r = attempt(sim.openTradeRoute(state, arg));
+      if (r?.ok) {
+        sound.cue('coin');
+        notify(`Trade route opened: ${TRADE_ROUTES[arg]?.name || arg}`);
+      }
+      break;
+    }
+    case 'playMatch': {
+      const r = attempt(sim.holdFootballMatch(state));
+      if (r?.ok) {
+        sound.cue('fanfare');
+        const p = state.buildings.find((b) => b.type === 'pitch' || b.type === 'plaza');
+        if (p) spawnPopup(p.x + 2, p.z + 2, 'Match Day! +6 happy', 'harvest');
+        notify('Village match kicked off on the pitch!');
+      }
+      break;
+    }
+    case 'claimDailyTask': {
+      const r = attempt(sim.claimDailyTask(state));
+      if (r?.ok) {
+        sound.cue('star');
+        const [mx, mz] = marketSpot();
+        spawnPopup(mx, mz, `Task done! +MK ${sim.fmt(r.streakBonus)}`, 'money');
+        notify(`${r.task.title} complete · ${r.streak}-day streak!`);
+      }
+      break;
+    }
+    case 'buyCaravanDeal': {
+      const r = attempt(sim.buyCaravanDeal(state));
+      if (r?.ok) {
+        sound.cue('coin');
+        const [mx, mz] = marketSpot();
+        spawnPopup(mx, mz, r.deal.title, 'harvest');
+        notify(`Caravan trade: ${r.deal.rewardDesc}`);
+      }
+      break;
+    }
+    case 'celebrateFestival': {
+      const r = attempt(sim.celebrateFestival(state));
+      if (r?.ok) {
+        sound.cue('fanfare');
+        const p = state.buildings.find((b) => b.type === 'plaza' || b.type === 'gazebo' || b.type === 'pitch');
+        if (p) spawnPopup(p.x + 1.5, p.z + 1.5, `${r.festival.name}!`, 'harvest');
+        notify(`${r.festival.name} has begun!`);
+      }
+      break;
+    }
+    case 'playCupMatch': {
+      const r = attempt(sim.playCupMatch(state));
+      if (r?.ok) {
+        sound.cue(r.result.won ? 'fanfare' : 'star');
+        const p = state.buildings.find((b) => b.type === 'pitch');
+        if (p) spawnPopup(p.x + 2, p.z + 2, r.result.won ? 'Cup Winners!' : `${r.result.homeGoals}–${r.result.awayGoals}`, 'harvest');
+        notify(r.outcome);
+      }
+      break;
+    }
+    case 'setMotto': {
+      const r = attempt(sim.setMotto(state, arg));
+      if (r?.ok) {
+        save(true);
+        notify(`Motto saved: “${r.motto}”`);
+      }
+      break;
+    }
+    case 'shareVillage': {
+      if (!ui.user) { notify('Sign in with Google first to share your village'); break; }
+      if (ui.visiting) { notify('Return home first to share your own village'); break; }
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      publishPublicVillage(ui.user, state, cloudSummaryText(state))
+        .then(() => {
+          notify('Your village is now open to neighbor visits!');
+          return refreshNeighbors();
+        })
+        .catch(() => notify('Could not share your village right now'))
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    }
+    case 'unshareVillage': {
+      if (!ui.user) break;
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      unpublishPublicVillage(ui.user)
+        .then(() => {
+          notify('Removed your village from neighbor showcase');
+          return refreshNeighbors();
+        })
+        .catch(() => notify('Could not remove your shared village'))
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    }
+    case 'refreshNeighbors':
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      refreshNeighbors()
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    case 'plantTree': {
+      snapshot();
+      const r = attempt(sim.plantOrchardTree(state, arg));
+      if (r?.ok) {
+        const hs = state.buildings.find((x) => x.type === 'homestead');
+        if (hs) {
+          const d = sim.footprint(hs.type, hs.rot || 0);
+          world.burst?.(hs.x + d.w / 2, hs.z + d.h / 2, '#78c964');
+          spawnPopup(hs.x + d.w / 2, hs.z + d.h / 2, `Planted ${r.tree.name}`, 'harvest');
+        }
+        sound.cue('star');
+        notify(`Planted ${r.tree.name} in your courtyard orchard!`);
+        saveSoon = true;
+      }
+      break;
+    }
+    case 'adoptPet': {
+      snapshot();
+      const r = attempt(sim.adoptPet(state, arg));
+      if (r?.ok) {
+        const hs = state.buildings.find((x) => x.type === 'homestead');
+        if (hs) {
+          const d = sim.footprint(hs.type, hs.rot || 0);
+          world.burst?.(hs.x + d.w / 2, hs.z + d.h / 2, '#ffd60a');
+          spawnPopup(hs.x + d.w / 2, hs.z + d.h / 2, r.pet.name, 'build');
+        }
+        sound.cue('star');
+        notify(`Welcomed ${r.pet.name} to the Chief’s Homestead!`);
+        saveSoon = true;
+      }
+      break;
+    }
+    case 'favor': {
+      const r = attempt(sim.completeVillagerFavor(state, a, b || 'Neighbour'));
+      if (r?.ok) {
+        sound.cue('coin');
+        const v = b ? agents.villagers?.find((x) => x.name === b) : null;
+        const [px, pz] = v ? v.pos : marketSpot();
+        spawnPopup(px, pz, r.favor.rewardDesc, 'harvest');
+        notify(`Helped ${b || 'neighbour'} · ${r.remaining}/3 favours left this month`);
+        saveSoon = true;
+      }
+      break;
+    }
+    case 'enterShow': {
+      const r = attempt(sim.enterHarvestShow(state, arg));
+      if (r?.ok) {
+        sound.cue('fanfare');
+        const spot = state.buildings.find((x) => x.type === 'plaza' || x.type === 'homestead' || x.type === 'stalls');
+        const [sx, sz] = spot ? [spot.x + 1.5, spot.z + 1.5] : marketSpot();
+        spawnPopup(sx, sz, `${r.result.ribbon}!`, 'harvest');
+        notify(`Harvest Show: ${r.result.ribbon} (+MK ${sim.fmt(r.result.prize)})`);
+        saveSoon = true;
+      }
+      break;
+    }
+    case 'openGiftModal':
+      if (!ui.visiting) break;
+      hud.showGiftModal(ui.visiting, ui.visitingGifts);
+      break;
+    case 'pickGreeting': {
+      const input = hud.$('#gift-note-input');
+      const msg = GREETING_PRESETS[Number(arg)] || GREETING_PRESETS[0] || '';
+      if (input) input.value = msg;
+      break;
+    }
+    case 'sendGift':
+    case 'sendGiftWithNote': {
+      if (!ui.visiting) break;
+      if (!ui.user) {
+        notify('Sign in with Google first to send cheers or a welcome basket');
+        break;
+      }
+      if (ui.visiting.ownerId === ui.user.uid) {
+        notify('You are viewing your own shared village');
+        break;
+      }
+      const kind = arg || 'applause';
+      const noteEl = hud.$('#gift-note-input');
+      const msg = noteEl ? noteEl.value.trim() : (kind === 'applause' ? GREETING_PRESETS[0] : '');
+      const def = GIFT_BASKETS[kind] || GIFT_BASKETS.applause;
+      sendVillageGift(ui.user, ui.visiting.ownerId, kind, msg)
+        .then((created) => {
+          if (created) ui.visitingGifts = [created, ...(ui.visitingGifts || [])].slice(0, 16);
+          sound.cue('star');
+          notify(`Sent ${def.name} to ${ui.visiting.name}!`);
+          if (name === 'sendGiftWithNote' && !hud.$('#modal').hidden) {
+            hud.showGiftModal(ui.visiting, ui.visitingGifts);
+          }
+          draw();
+        })
+        .catch((err) => notify(err?.message || 'Could not send visitor gift right now'));
+      break;
+    }
+    case 'collectGift': {
+      const gift = (ui.incomingGifts || []).find((g) => g.id === arg);
+      if (!gift) { notify('That basket has already been collected'); break; }
+      const r = attempt(sim.receiveNeighborGift(state, gift));
+      if (r?.ok) {
+        ui.incomingGifts = ui.incomingGifts.filter((g) => g.id !== gift.id);
+        if (ui.user) markVillageGiftClaimed(ui.user, gift.id).catch(() => {});
+        const [mx, mz] = marketSpot();
+        spawnPopup(mx, mz, `${r.def.name}!`, 'harvest');
+        sound.cue('fanfare');
+        notify(`Collected ${r.def.name} from ${gift.fromName || 'a neighbour'}!`);
+        saveSoon = true;
+      }
+      break;
+    }
+    case 'visitNeighbor': {
+      const ownerId = String(arg || '').trim();
+      if (!ownerId) break;
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      Promise.all([
+        loadPublicVillage(ownerId),
+        listVillageGifts(ownerId, 16).catch(() => []),
+      ])
+        .then(([doc, gifts]) => {
+          const migrated = sim.migrate(doc?.gameState);
+          if (!migrated) { notify('That neighbor village could not be loaded'); return; }
+          if (!ui.visiting) {
+            ui.visitingReturn = { data: JSON.parse(JSON.stringify(state)), slot: ui.slot };
+          }
+          begin(migrated, ui.slot, {
+            visiting: {
+              ownerId: doc.ownerId || ownerId,
+              name: doc.name || migrated.name,
+              creatorName: doc.creatorName || 'Neighbor',
+              motto: doc.motto || migrated.motto || '',
+            },
+          });
+          ui.visitingGifts = Array.isArray(gifts) ? gifts : [];
+          notify(`Visiting ${doc.name || 'neighbor village'} (read-only tour)`);
+          draw();
+        })
+        .catch(() => notify('Could not load neighbor village'))
+        .finally(() => {
+          ui.cloudBusy = false;
+        });
+      break;
+    }
+    case 'returnHome': {
+      if (!ui.visitingReturn?.data) {
+        ui.visiting = null;
+        ui.visitingGifts = [];
+        break;
+      }
+      const back = sim.migrate(ui.visitingReturn.data) || ui.visitingReturn.data;
+      const slot = ui.visitingReturn.slot || ui.slot;
+      begin(back, slot, { visiting: null });
+      refreshIncomingGifts().then(() => draw());
+      notify(`Welcome back to ${back.name || 'your village'}`);
+      break;
+    }
+    case 'googleAuth':
+      if (ui.user) {
+        hud.showMenu(hasSave(), started, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
+        refreshNeighbors();
+        break;
+      }
+      // falls through to sign in directly without popping open the menu
+    case 'googleSignIn':
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      signInWithGoogle()
+        .then((u) => {
+          ui.user = u || null;
+          hud.setUser(ui.user);
+          notify(u ? `Signed in as ${u.displayName || u.email || 'Google user'}` : 'Signed in with Google');
+          return refreshCloudSaves();
+        })
+        .catch((err) => {
+          notify(err?.code === 'auth/popup-closed-by-user' ? 'Google sign-in cancelled' : 'Could not sign in with Google');
+        })
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    case 'googleSignOut':
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      logOut()
+        .then(() => {
+          ui.user = null;
+          ui.cloudSaves = [null, null, null];
+          hud.setUser(null);
+          notify('Signed out of Google');
+        })
+        .catch(() => notify('Could not sign out cleanly'))
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    case 'cloudSave': {
+      if (!ui.user) { notify('Sign in with Google first to use cloud saves'); break; }
+      const sNum = Number(arg) || 1;
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      saveGameToCloud(ui.user, sNum, state, cloudSummaryText(state))
+        .then(() => {
+          notify(`Saved village to Cloud Slot ${sNum}`);
+          return refreshCloudSaves();
+        })
+        .catch(() => notify('Could not save village to cloud'))
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    }
+    case 'cloudLoad': {
+      if (!ui.user) { notify('Sign in with Google first to load cloud saves'); break; }
+      const sNum = Number(arg) || 1;
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      loadCloudSave(ui.user, sNum)
+        .then((doc) => {
+          const migrated = sim.migrate(doc?.gameState);
+          if (!migrated) { notify('Cloud save slot is empty or incompatible'); return; }
+          begin(migrated, sNum);
+          draw();
+          notify(`Loaded village from Cloud Slot ${sNum}`);
+        })
+        .catch(() => notify('Could not load village from cloud'))
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    }
+    case 'cloudDelete': {
+      if (!ui.user) break;
+      const sNum = Number(arg) || 1;
+      ui.cloudBusy = true;
+      reopenMenuIfOpen();
+      deleteCloudSave(ui.user, sNum)
+        .then(() => {
+          notify(`Deleted Cloud Slot ${sNum}`);
+          return refreshCloudSaves();
+        })
+        .catch(() => notify('Could not delete cloud save'))
+        .finally(() => {
+          ui.cloudBusy = false;
+          reopenMenuIfOpen();
+        });
+      break;
+    }
     default: break;
   }
-  sound.cue(/sell|sellAllCash|loan|repay/.test(name) ? 'coin'
-    : /place|build|upgrade|flag|start/.test(name) ? 'build'
-    : /goals|closeModal/.test(name) ? 'star' : 'click');
+  const CUSTOM_CUE_ACTIONS = new Set([
+    'plantTree', 'adoptPet', 'favor', 'enterShow', 'collectGift', 'sendGift', 'sendGiftWithNote',
+    'stewardFix', 'choosePetition', 'claimDailyTask', 'buyCaravanDeal', 'celebrateFestival',
+    'playCupMatch', 'playMatch', 'upgradeAllHomes', 'shareVillage', 'unshareVillage',
+  ]);
+  if (!CUSTOM_CUE_ACTIONS.has(name)) {
+    sound.cue(/sell|sellAllCash|loan|repay/.test(name) ? 'coin'
+      : /place|build|upgrade|flag|start/.test(name) ? 'build'
+      : /goals|closeModal|gazette/.test(name) ? 'star' : 'click');
+  }
   refreshWorld();
   draw();
 }
@@ -753,6 +1539,7 @@ const canvas = world.renderer.domElement;
 const activePointers = new Set();
 let down = null;
 const paintTile = (x, z) => {
+  if (ui.visiting) return;
   const key = `${x},${z}`;
   if (down.painted.has(key)) return;
   down.painted.add(key);
@@ -766,6 +1553,7 @@ const paintTile = (x, z) => {
   }
 };
 const dragPaint = (e) => {
+  if (ui.visiting) return false;
   const isRoad = ROAD_DEFS[ui.placing];
   if (!down || down.button !== 0 || !(isRoad || ui.removing)) return false;
   const p = world.groundPoint(e.clientX, e.clientY);
@@ -804,14 +1592,17 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
   ui.hover = { x: e.clientX, y: e.clientY };
+  if (ui.placing || ui.moving) ui.hoverDirty = true;
   if (!down) return;
   const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
   if (dist > 6) down.moved = true;
-  // Touch placement of a building lets you slide the ghost with your finger.
-  if (ui.touch && ui.placing && !isRoadType(ui.placing) && dist > 6) {
+  // Touch placement of a building lets you slide the ghost with your finger;
+  // defer the raycast + ghost draw to the next rAF tick so 120Hz touch streams never stack.
+  const touchEvt = isTouchPointerEvent(e, ui.touch);
+  if (touchEvt && ui.placing && !isRoadType(ui.placing) && dist > 6) {
     ui.placeConfirm = false;
     ui.previewTile = null;
-    draw(false);
+    ui.hoverDirty = true;
     return;
   }
   if (dist > 6) dragPaint(e);
@@ -836,8 +1627,16 @@ canvas.addEventListener('pointerup', (e) => {
   }
   if (down.multi || activePointers.size > 0) { down = null; return; }
   ui.hover = { x: e.clientX, y: e.clientY };
-  if (down.button === 2) { stopEditing(); down = null; draw(); return; }
   const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+  // Right-click (without dragging to rotate) cancels editing; right-drag keeps the active tool.
+  if (down.button === 2) {
+    if (dist <= 6) stopEditing();
+    down = null;
+    draw();
+    return;
+  }
+  // Ignore middle-click (zoom) and extra smart-mouse side buttons.
+  if (down.button !== 0) { down = null; return; }
   if (down.dragged && dist > 6) dragPaint(e);
   if (down.dragged) {
     if (!e.shiftKey && !ui.keepPlacing) stopEditing();
@@ -846,7 +1645,8 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
   if (dist > 6) { down = null; return; }
-  if (ui.moving) {
+  const touchTap = isTouchPointerEvent(e, ui.touch);
+  if (ui.moving && !ui.visiting) {
     const t = ghostTile();
     if (!t) { down = null; return; }
     snapshot();
@@ -860,17 +1660,17 @@ canvas.addEventListener('pointerup', (e) => {
       ui.selection = { id: ui.moving.id };
       stopEditing();
     }
-  } else if (ui.removing) {
+  } else if (ui.removing && !ui.visiting) {
     const p = world.groundPoint(e.clientX, e.clientY);
     if (p) {
       snapshot();
       const result = attempt(sim.removeRoad(state, Math.floor(p.x), Math.floor(p.z)));
       if (result.ok && !e.shiftKey && !ui.keepPlacing) stopEditing();
     }
-  } else if (ui.placing) {
+  } else if (ui.placing && !ui.visiting) {
     const t = ghostTile();
     if (!t) { down = null; return; }
-    const mode = placementTap(ui, t, { touch: ui.touch, road: isRoadType(ui.placing) });
+    const mode = placementTap(ui, t, { touch: touchTap, road: isRoadType(ui.placing) });
     if (mode === 'preview') {
       ui.previewTile = t;
       ui.placeConfirm = true;
@@ -939,6 +1739,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'm' || e.key === 'M') { action('open', 'materials'); return; }
   else if (e.key === 'c' || e.key === 'C') { action('open', 'civic'); return; }
   else if (e.key === 'g' || e.key === 'G') hud.showGoals(state);
+  else if (e.key === 'f' || e.key === 'F') { toggleFullscreen(); return; }
   else if (e.key === 'h' || e.key === 'H') setZen(!ui.zen);
   else if (e.key === 'x' || e.key === 'X') action('removeMode');
   else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); action('undo'); }
@@ -992,8 +1793,13 @@ function draw(withHud = true) {
   ui.tip = tip;
   if (ui.selection?.id && !state.buildings.some((b) => b.id === ui.selection.id)) ui.selection = null;
   world.showSelection(ui.selection?.id ? state.buildings.find((b) => b.id === ui.selection.id) : null);
-  if (withHud) hud.update(state, ui);
-  else hud.updateTip(ui.tip);
+  ui.hoverDirty = false;
+  if (withHud) {
+    ui.hudDirty = false;
+    hud.update(state, ui);
+  } else {
+    hud.updateTip(ui.tip);
+  }
 }
 
 function viewCorners() {
@@ -1012,6 +1818,7 @@ let time = 0;
 let sinceHud = 1;
 let sinceMap = 1;
 let sinceBadge = 0;
+let sinceAutoSave = 0;
 let saveSoon = false;
 let cpuMs = 0;
 let peakMs = 0;
@@ -1056,15 +1863,20 @@ function step(now) {
   parts.hud = 0;
   parts.map = 0;
   parts.sync = syncWorld(raw > 0.05 || governor.fps < 40 ? 4 : 10);
-  const speed = started && hud.$('#modal').hidden ? ui.speed : 0;
+  const speed = started && !ui.visiting && hud.$('#modal').hidden ? ui.speed : 0;
+  if (!ui.visiting && sim.refreshDailyEvents?.(state, todayKey())) {
+    saveSoon = true;
+  }
   ui.monthProgress += (dt * speed) / MONTH_SECONDS;
   if (ui.monthProgress >= 1) {
     ui.monthProgress = 0;
+    state.monthProgress = 0;
     const tier = state.tier;
     const year = state.year;
     const achievements = state.achievements.length;
     const buildingProgress = new Map(state.buildings.map((b) => [b.id, b.progress]));
     const harvestedBefore = state.harvested;
+    const petitionBefore = state.pendingPetition;
     const simStart = performance.now();
     sim.advanceMonth(state);
     parts.sim = performance.now() - simStart;
@@ -1080,7 +1892,9 @@ function step(now) {
           world.burst?.(cx, cz, '#d4f7dc');
           world.pulse?.(b.x, b.z, d.w, d.h, '#30d158');
           spawnPopup(cx, cz, `Built: ${d.name}`, 'build');
-          if (b.type === 'garden' || b.type === 'plaza' || b.type === 'pitch') sound.cue('fanfare');
+          if (b.type === 'garden' || b.type === 'plaza' || b.type === 'pitch'
+            || b.type === 'arch' || b.type === 'baobabseat' || b.type === 'flowerwalk'
+            || b.type === 'gazebo' || b.type === 'homestead' || b.type === 'pier') sound.cue('fanfare');
         }
       }
     }
@@ -1089,6 +1903,10 @@ function step(now) {
       const field = state.buildings.find((b) => b.type === 'field' && b.progress >= 1);
       if (field) spawnPopup(field.x + 1.5, field.z + 1.5, `+${sim.fmt(harvestGain)} kg harvest`, 'harvest');
       sound.cue('harvest');
+    }
+    if (!petitionBefore && state.pendingPetition) {
+      sound.cue('star');
+      notify('New village petition awaits your decision');
     }
     refreshBubbles();
     world.syncLens?.(state);
@@ -1110,7 +1928,7 @@ function step(now) {
   agents.update(dt, lively, mud);
   parts.agents = performance.now() - agentsStart;
   const followTarget = ui.follow && agents.getFollowTarget ? agents.getFollowTarget(ui.followIndex) : null;
-  world.animate(dt, time, state, agents.hour, followTarget);
+  world.animate(dt, time, state, agents.hour, followTarget, agents.matchState, speed);
 
   // Update floating world-projected feedback popups.
   for (let i = popups.length - 1; i >= 0; i--) {
@@ -1131,7 +1949,10 @@ function step(now) {
   // Live trader mini-order ticker & interactive map bubble positions.
   maybeSpawnTradeOrder(dt, speed > 0);
   sinceBubbles += dt;
-  if (sinceBubbles > 0.35) { sinceBubbles = 0; refreshBubbles(); }
+  if (sinceBubbles > 0.35) {
+    sinceBubbles = 0;
+    if (speed > 0 || ui.bubblesDirty) refreshBubbles();
+  }
   for (const entry of activeBubbles.values()) {
     const proj = world.project?.(entry.x, entry.y, entry.z);
     if (!proj || !proj.visible) { entry.el.style.opacity = '0'; entry.el.style.pointerEvents = 'none'; continue; }
@@ -1140,14 +1961,41 @@ function step(now) {
     entry.el.style.transform = `translate(${Math.round(proj.x)}px, ${Math.round(proj.y)}px) translate(-50%, -100%)`;
   }
 
+  // Subtle ambient NPC speech chatter bubbles.
+  if (!started || ui.zen || !hud.$('#modal').hidden) {
+    if (activeChatter.length) clearChatter();
+  } else {
+    if (speed > 0) {
+      sinceChatter -= dt;
+      if (sinceChatter <= 0) {
+        sinceChatter = 4.6 + Math.random() * 2.2;
+        spawnChatter();
+      }
+    }
+    for (let i = activeChatter.length - 1; i >= 0; i--) {
+      const c = activeChatter[i];
+      c.age += dt;
+      if (c.age >= c.life) {
+        c.el.remove();
+        activeChatter.splice(i, 1);
+        continue;
+      }
+      if (c.villager?.pos) { c.x = c.villager.pos[0]; c.z = c.villager.pos[1]; }
+      const proj = world.project?.(c.x, 1.9, c.z);
+      if (!proj || !proj.visible) { c.el.style.opacity = '0'; continue; }
+      const f = c.age / c.life;
+      c.el.style.opacity = String(f < 0.12 ? f / 0.12 : f > 0.8 ? (1 - f) / 0.2 : 1);
+      c.el.style.transform = `translate(${Math.round(proj.x)}px, ${Math.round(proj.y)}px) translate(-50%, -100%)`;
+    }
+  }
+
   // Live procedural Web Audio ambience (rain, wind, mill hum, birds, rooster, crickets, market murmur, thunder).
   if (world.lightningNow && speed > 0) sound.thunder?.();
-  const hasMill = state.buildings.some((b) => b.type === 'chigayo' && b.progress >= 1 && (state.power || state.fuel > 0));
-  const [mktX, mktZ] = marketSpot();
+  const [mktX, mktZ] = cachedMarketSpot;
   const camT = world.controls?.target;
   const nearMarket = Boolean(camT && Math.hypot(camT.x - mktX, camT.z - mktZ) < 15
     && world.camera?.position && Math.hypot(world.camera.position.x - camT.x, world.camera.position.y, world.camera.position.z - camT.z) < 34);
-  sound.update(dt, { hour: agents.hour, pouring: Boolean(world.pouring), rainy: isRainy(state.month), mills: hasMill, nearMarket, paused: speed === 0 });
+  sound.update(dt, { hour: agents.hour, pouring: Boolean(world.pouring), rainy: isRainy(state.month), mills: cachedHasMill, nearMarket, paused: speed === 0 });
   if (ui.orbit && !world.showcaseOrbit) setOrbit(false);
   if (ui.follow && !world.followActive) setFollow(false);
 
@@ -1174,15 +2022,26 @@ function step(now) {
   sinceMap += dt;
   const mapDue = sinceMap > (strained ? 1.4 : 0.6);
   if (mapDue) sinceMap = 0;
+  if (toast.until && now >= toast.until) {
+    toast.until = 0;
+    ui.hoverDirty = true;
+  }
   const hudStart = performance.now();
-  if (hudDue || ui.placing) draw(hudDue);
+  if (hudDue && (speed > 0 || ui.hudDirty)) draw(true);
+  else if (ui.hoverDirty) draw(false);
   parts.hud = performance.now() - hudStart;
   const mapStart = performance.now();
   if (mapDue) drawMinimap(minimap, state, viewCorners(), ui.mapMode);
   parts.map = performance.now() - mapStart;
   // Our own script time, smoothed. If this is small while frames are long, the
   // time is going to the GPU, not to JavaScript.
-  if (saveSoon && !document.hidden) {
+  state.monthProgress = ui.monthProgress;
+  sinceAutoSave += dt;
+  if (sinceAutoSave >= 20 && started && !ui.visiting && !document.hidden) {
+    sinceAutoSave = 0;
+    saveSoon = true;
+  }
+  if (saveSoon && !ui.visiting && !document.hidden) {
     saveSoon = false;
     save(true);
   }
@@ -1190,13 +2049,34 @@ function step(now) {
   noteFrame(raw * 1000, parts);
 }
 
-refreshWorld();
-const opening = state.buildings.find((b) => b.type === 'chigayo')
-  ?? state.buildings.find((b) => b.progress >= 1)
-  ?? state.buildings[0];
-ui.selection = opening ? { id: opening.id } : null;
-hud.showMenu(hasSave(), false, Array.from({ length: SLOT_COUNT }, (_, i) => slotSummary(i + 1)), menuOpts());
+const guideSeen = storage(() => localStorage.getItem(GUIDE_KEY) === '1', false);
+let launchedSaved = false;
+const preferredSlot = Number(storage(() => localStorage.getItem(LAST_SLOT_KEY), '1')) || 1;
+const slotOrder = [preferredSlot, ...Array.from({ length: SLOT_COUNT }, (_, i) => i + 1).filter((n) => n !== preferredSlot)];
+for (const slot of slotOrder) {
+  const data = readSlot(slot);
+  const migrated = sim.migrate(data);
+  if (migrated) {
+    begin(migrated, slot);
+    launchedSaved = true;
+    break;
+  }
+}
+if (!launchedSaved) {
+  refreshWorld();
+  sim.refreshDailyEvents?.(state, todayKey());
+  started = true;
+  ui.selection = null;
+  ui.guideStep = guideSeen ? null : 0;
+  hud.modal(null);
+}
 draw();
+document.addEventListener('fullscreenchange', syncFullscreenUi);
+document.addEventListener('webkitfullscreenchange', syncFullscreenUi);
+window.addEventListener('pointerdown', maybeAutoFullscreen, { capture: true, passive: true });
+window.addEventListener('keydown', maybeAutoFullscreen, { capture: true, passive: true });
+hud.setFullscreen(isFullscreen() || isStandaloneApp());
+enterFullscreen();
 requestAnimationFrame(frame);
 
-window.__mmudzi = { get state() { return state; }, ui, world, action };
+window.__mmudzi = { get state() { return state; }, ui, world, action, monthSeconds: MONTH_SECONDS, isFullscreen, toggleFullscreen };

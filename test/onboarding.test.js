@@ -87,8 +87,24 @@ test('start menu and beginner guide explain the game in plain language', () => {
   const [visible] = menu.split('<details class="more-starts">');
   assert.ok(!visible.includes('data-action="start" data-arg="campaign"'), 'advanced starts are tucked away');
   hud.showHelp();
+  assert.equal(hud.modalKind, 'dialog');
   const help = store.get('#modal').innerHTML;
   assert.ok(clean(help));
   assert.ok(help.includes('Nov–Dec'));
   assert.ok(help.includes('data-action="helpMode"'));
+  assert.ok(help.includes('data-action="replayGuide"'));
+
+  hud.showMenu(false, true, ['Empty', 'Empty', 'Empty'], { simple: true, pace: 'relaxed' });
+  assert.equal(hud.modalKind, 'menu');
+
+  hud.modal(null);
+  assert.equal(hud.modalKind, null);
+
+  const modal = store.get('#modal');
+  modal.hidden = true;
+  const startState = sim.createGame('village', 265, { relaxed: true });
+  hud.update(startState, { speed: 1, monthProgress: 0, tip: '', selection: null, guideStep: 0 });
+  assert.equal(store.get('#guide').hidden, false);
+  assert.ok(clean(store.get('#guide').innerHTML));
+  assert.ok(store.get('#guide').innerHTML.includes('Pointer 1 of'));
 });

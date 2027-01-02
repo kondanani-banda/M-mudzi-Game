@@ -62,9 +62,17 @@ test('every HUD panel, modal and inspector renders without undefined values', ()
   ui.selection = { id: state.buildings.find((b) => b.type === 'chigayo').id };
   hud.update(state, ui);
   assert.ok(clean(store.get('#inspect').innerHTML), 'building inspector');
-  ui.selection = { villager: { name: 'Chikondi Banda', age: 24, activity: 'Farming', family: state.families[0] } };
+  ui.selection = {
+    villager: {
+      name: 'Chikondi Banda', age: 24, job: 'Nurse', experience: 'Ward nurse', workplaceName: 'Clinic',
+      activity: 'Treating patients', traits: ['Compassionate', 'Calm under pressure'],
+      gear: 'White clinic tunic & medical satchel', habit: 'Arrives early to prepare medicines',
+      shift: 'evening', family: state.families[0],
+    },
+  };
   hud.update(state, ui);
   assert.ok(clean(store.get('#inspect').innerHTML), 'villager inspector');
+  assert.ok(store.get('#inspect').innerHTML.includes('White clinic tunic'), 'shows job gear');
 
   hud.showLog(state);
   assert.ok(clean(store.get('#modal').innerHTML), 'chronicle');

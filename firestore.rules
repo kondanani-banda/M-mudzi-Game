@@ -1,0 +1,254 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+    function isValidSlotId(slotId) {
+      return isValidId(slotId) && slotId in ['slot_1', 'slot_2', 'slot_3'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudSave(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'slot', 'name', 'summary', 'biome',
+          'year', 'pop', 'tier', 'version', 'gameState', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'slot', 'name', 'summary', 'biome',
+          'year', 'pop', 'tier', 'version', 'gameState', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.slot is int
+        && data.slot >= 1 && data.slot <= 3
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 40
+        && data.summary is string
+        && data.summary.size() <= 160
+        && data.biome is string
+        && data.biome.size() >= 1 && data.biome.size() <= 32
+        && data.year is int && data.year >= 1 && data.year <= 9999
+        && data.pop is int && data.pop >= 0 && data.pop <= 1000000
+        && data.tier is int && data.tier >= 1 && data.tier <= 3
+        && data.version is int && data.version >= 1 && data.version <= 100
+        && data.gameState is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicVillage(data, villageId) {
+      return data.keys().hasAll([
+          'ownerId', 'creatorName', 'name', 'motto', 'summary', 'biome',
+          'year', 'pop', 'tier', 'happiness', 'water', 'cups', 'version',
+          'gameState', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'creatorName', 'name', 'motto', 'summary', 'biome',
+          'year', 'pop', 'tier', 'happiness', 'water', 'cups', 'version',
+          'gameState', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == villageId
+        && data.ownerId == request.auth.uid
+        && data.creatorName is string
+        && data.creatorName.size() >= 1 && data.creatorName.size() <= 60
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 40
+        && data.motto is string
+        && data.motto.size() <= 80
+        && data.summary is string
+        && data.summary.size() <= 160
+        && data.biome is string
+        && data.biome.size() >= 1 && data.biome.size() <= 32
+        && data.year is int && data.year >= 1 && data.year <= 9999
+        && data.pop is int && data.pop >= 0 && data.pop <= 1000000
+        && data.tier is int && data.tier >= 1 && data.tier <= 3
+        && data.happiness is int && data.happiness >= 0 && data.happiness <= 100
+        && data.water is int && data.water >= 0 && data.water <= 100
+        && data.cups is int && data.cups >= 0 && data.cups <= 10000
+        && data.version is int && data.version >= 1 && data.version <= 100
+        && data.gameState is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicGift(data) {
+      return data.keys().hasAll(['fromUid', 'fromName', 'kind', 'message', 'claimed', 'createdAt'])
+        && data.keys().hasOnly(['fromUid', 'fromName', 'kind', 'message', 'claimed', 'createdAt'])
+        && data.fromUid is string
+        && data.fromUid.size() >= 1
+        && data.fromUid.size() <= 128
+        && data.fromUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fromUid == request.auth.uid
+        && data.fromName is string
+        && data.fromName.size() >= 1 && data.fromName.size() <= 60
+        && data.kind is string
+        && data.kind in ['applause', 'maize', 'seeds', 'chambo', 'kwacha']
+        && data.message is string
+        && data.message.size() >= 1 && data.message.size() <= 100
+        && data.claimed is bool
+        && data.createdAt is timestamp;
+    }
+
+    // Connection probe document (read-only health check for startup testConnection)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Private User Profiles (PII strictly owner-only; no listing across users)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Owner-only Cloud Save Slots
+      match /saves/{slotId} {
+        allow get: if isValidId(userId)
+          && isValidSlotId(slotId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidSlotId(slotId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidCloudSave(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidSlotId(slotId)
+          && isOwner(userId)
+          && isValidCloudSave(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'slot', 'name', 'summary', 'biome', 'year', 'pop', 'tier', 'version', 'gameState', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidSlotId(slotId)
+          && isOwner(userId)
+          && (resource == null || existing().ownerId == userId);
+      }
+    }
+
+    // Publicly visitable neighbor village showcases (zero PII; owner-only writes)
+    match /publicVillages/{villageId} {
+      allow get: if isValidId(villageId)
+        && (resource == null || (
+          isValidId(existing().ownerId)
+          && existing().ownerId == villageId
+          && existing().tier >= 1 && existing().tier <= 3
+        ));
+      allow list: if existing().tier >= 1 && existing().tier <= 3;
+      allow create: if isValidId(villageId)
+        && isOwner(villageId)
+        && isValidPublicVillage(incoming(), villageId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(villageId)
+        && isOwner(villageId)
+        && isValidPublicVillage(incoming(), villageId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'creatorName', 'name', 'motto', 'summary', 'biome',
+          'year', 'pop', 'tier', 'happiness', 'water', 'cups',
+          'version', 'gameState', 'updatedAt'
+        ]);
+      allow delete: if isValidId(villageId)
+        && isOwner(villageId)
+        && (resource == null || existing().ownerId == villageId);
+
+      // Neighbor applause & welcome gift baskets (anchored to existing public village; zero PII)
+      match /gifts/{giftId} {
+        allow get: if isValidId(villageId)
+          && isValidId(giftId)
+          && (resource == null || (
+            (isOwner(villageId) || exists(/databases/$(database)/documents/publicVillages/$(villageId)))
+            && isValidId(existing().fromUid)
+            && existing().kind in ['applause', 'maize', 'seeds', 'chambo', 'kwacha']
+          ));
+        allow list: if isValidId(villageId)
+          && (isOwner(villageId) || exists(/databases/$(database)/documents/publicVillages/$(villageId)))
+          && existing().kind in ['applause', 'maize', 'seeds', 'chambo', 'kwacha'];
+        allow create: if isValidId(villageId)
+          && isValidId(giftId)
+          && isVerifiedUser()
+          && exists(/databases/$(database)/documents/publicVillages/$(villageId))
+          && request.auth.uid != villageId
+          && isValidPublicGift(incoming())
+          && incoming().claimed == false
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(villageId)
+          && isValidId(giftId)
+          && isOwner(villageId)
+          && existing().claimed == false
+          && incoming().claimed == true
+          && incoming().fromUid == existing().fromUid
+          && incoming().fromName == existing().fromName
+          && incoming().kind == existing().kind
+          && incoming().message == existing().message
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['claimed']);
+        allow delete: if isValidId(villageId)
+          && isValidId(giftId)
+          && (isOwner(villageId) || (isVerifiedUser() && existing().fromUid == request.auth.uid));
+      }
+    }
+  }
+}

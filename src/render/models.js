@@ -43,9 +43,9 @@ function ironHouse(k, x, z, w, d, { wall = BRICK, h = 0.85, rise = 0.38, roof = 
   k.box(x - w * 0.22, 0.06, z + d / 2, 0.28, 0.55, 0.05, door);
   for (const wx of [0.14, 0.34]) {
     k.box(x + w * wx, 0.38, z + d / 2, 0.24, 0.27, 0.05, '#e6ddc8');
-    k.box(x + w * wx, 0.41, z + d / 2 + 0.012, 0.18, 0.21, 0.04, '#33454d');
+    k.box(x + w * wx, 0.41, z + d / 2 + 0.012, 0.18, 0.21, 0.04, '#33454d', 0, 'glass');
   }
-  k.box(x + w / 2, 0.38, z, 0.05, 0.27, 0.3, '#33454d');
+  k.box(x + w / 2, 0.38, z, 0.05, 0.27, 0.3, '#33454d', 0, 'glass');
   k.gable(x, h + 0.05, z, w + 0.35, rise, d + 0.45, roof, wall);
 }
 
@@ -86,9 +86,14 @@ function crib(k, x, z, s = 1) {
 
 function stall(k, x, z, awning) {
   for (const [dx, dz] of [[-0.6, -0.4], [0.6, -0.4], [-0.6, 0.45], [0.6, 0.45]]) k.cyl(x + dx, 0, z + dz, 0.025, 0.03, dz > 0 ? 0.85 : 1.05, WOOD, 5);
+  const stripeA = awning || '#c0392b';
   for (let i = 0; i < 6; i++) {
-    k.add(new THREE.BoxGeometry(0.235, 0.035, 1.12), i % 2 ? '#efe6d0' : awning, x - 0.59 + i * 0.236, 0.97, z + 0.02, 0.23);
+    k.add(new THREE.BoxGeometry(0.235, 0.038, 1.16), i % 2 ? '#f7f1e3' : stripeA, x - 0.59 + i * 0.236, 0.98, z + 0.02, 0.23);
   }
+  // Wooden front awning valance & hanging corner market lantern.
+  k.box(x, 0.84, z + 0.58, 1.24, 0.06, 0.03, stripeA);
+  k.cyl(x + 0.62, 0.85, z + 0.54, 0.014, 0.014, 0.14, DARK, 4);
+  k.box(x + 0.62, 0.72, z + 0.54, 0.09, 0.11, 0.09, '#ffd666');
   k.box(x, 0.3, z + 0.1, 1.15, 0.07, 0.65, '#8b643d');
   k.box(x, 0, z + 0.1, 1.0, 0.3, 0.5, '#5d4128');
   const goods = ['#c4342a', '#e0862a', '#5a8f2f', '#e8c23c', '#7a3d7a', '#d8cdb0'];
@@ -138,7 +143,7 @@ function sign(text, w, h, bg, fg) {
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
-  const material = new THREE.MeshLambertMaterial({ map });
+  const material = new THREE.MeshStandardMaterial({ map, roughness: 0.65, metalness: 0.04 });
   signMaterials.set(key, material);
   return new THREE.Mesh(new THREE.PlaneGeometry(w, h), material);
 }
@@ -151,9 +156,9 @@ const addSign = (group, args, x, y, z) => {
 };
 
 function solarPanel(k, x, y, z, w = 0.9, d = 0.6) {
-  k.add(new THREE.BoxGeometry(w, 0.05, d), '#1c3566', x, y, z, 0.55);
-  for (let i = -w / 2; i <= w / 2 + 0.01; i += w / 4) k.add(new THREE.BoxGeometry(0.015, 0.06, d), '#c8d2de', x + i, y, z, 0.55);
-  k.add(new THREE.BoxGeometry(w, 0.06, 0.015), '#c8d2de', x, y, z, 0.55);
+  k.add(new THREE.BoxGeometry(w, 0.05, d), '#1c3566', x, y, z, 0.55, 0, 0, 0.04, 'glass');
+  for (let i = -w / 2; i <= w / 2 + 0.01; i += w / 4) k.add(new THREE.BoxGeometry(0.015, 0.06, d), '#c8d2de', x + i, y, z, 0.55, 0, 0, 0.03, 'metal');
+  k.add(new THREE.BoxGeometry(w, 0.06, 0.015), '#c8d2de', x, y, z, 0.55, 0, 0, 0.03, 'metal');
 }
 
 function classroomBlock(k, x, z, w, { wall = BRICK, band = PLASTER } = {}) {
@@ -161,17 +166,17 @@ function classroomBlock(k, x, z, w, { wall = BRICK, band = PLASTER } = {}) {
   k.box(x, 0.1, z - 0.1, w, 0.4, 1.2, wall);
   k.box(x, 0.5, z - 0.1, w, 0.5, 1.2, band);
   for (let i = -w / 2 + 0.45; i < w / 2 - 0.2; i += 0.75) {
-    k.box(x + i, 0.48, z + 0.5, 0.4, 0.34, 0.05, '#33454d');
+    k.box(x + i, 0.48, z + 0.5, 0.4, 0.34, 0.05, '#33454d', 0, 'glass');
     k.box(x + i, 0.48, z + 0.53, 0.025, 0.34, 0.03, PLASTER);
   }
   k.box(x - w / 2 + 0.16, 0.1, z + 0.5, 0.25, 0.65, 0.05, '#3f6e73');
   k.gable(x, 1.0, z - 0.1, w + 0.35, 0.4, 1.75, IRON, band);
   for (let i = -w / 2; i <= w / 2; i += w / 4) k.cyl(x + i, 0.08, z + 0.82, 0.035, 0.04, 0.9, PLASTER, 6);
-  k.box(x, 0.95, z + 0.72, w + 0.2, 0.05, 0.3, IRON);
+  k.box(x, 0.95, z + 0.72, w + 0.2, 0.05, 0.3, IRON, 0, 'metal');
 }
 
 function flagpole(k, x, z) {
-  k.cyl(x, 0, z, 0.025, 0.035, 1.9, '#ddd', 6);
+  k.cyl(x, 0, z, 0.025, 0.035, 1.9, '#ddd', 6, false, 'metal');
   k.box(x + 0.27, 1.68, z, 0.52, 0.11, 0.02, '#111111');
   k.box(x + 0.27, 1.57, z, 0.52, 0.11, 0.02, '#c8102e');
   k.box(x + 0.27, 1.46, z, 0.52, 0.11, 0.02, '#2e7d32');
@@ -203,9 +208,9 @@ const builders = {
     for (const [x, wall] of [[-1.25, '#d8c39a'], [0, '#c98f6b'], [1.25, '#a9bfb4']]) {
       k.box(x, 0, -0.3, 1.2, 1.6, 1.8, wall);
       k.box(x, 1.6, -0.3, 1.28, 0.14, 1.88, PLASTER);
-      for (const dx of [-0.3, 0.3]) k.box(x + dx, 0.95, 0.61, 0.3, 0.4, 0.04, '#2d4453');
+      for (const dx of [-0.3, 0.3]) k.box(x + dx, 0.95, 0.61, 0.3, 0.4, 0.04, '#2d4453', 0, 'glass');
       k.box(x, 0, 0.61, 0.6, 0.65, 0.04, DARK);
-      k.box(x, 0.72, 0.85, 1.15, 0.05, 0.55, '#7a3b30');
+      k.box(x, 0.72, 0.85, 1.15, 0.05, 0.55, '#7a3b30', 0, 'metal');
       solarPanel(k, x, 1.95, -0.4);
     }
   },
@@ -215,10 +220,10 @@ const builders = {
   },
   silo(k) {
     for (const x of [-0.72, 0.72]) {
-      k.cyl(x, 0, 0, 0.68, 0.7, 1.7, '#b9bfc0', 16);
-      for (let y = 0.3; y < 1.7; y += 0.35) k.cyl(x, y, 0, 0.7, 0.7, 0.04, '#8d9496', 16);
-      k.cone(x, 1.7, 0, 0.74, 0.5, '#8d9496', 16);
-      k.box(x, 0, 0.66, 0.3, 0.45, 0.08, '#55605f');
+      k.cyl(x, 0, 0, 0.68, 0.7, 1.7, '#b9bfc0', 16, false, 'metal');
+      for (let y = 0.3; y < 1.7; y += 0.35) k.cyl(x, y, 0, 0.7, 0.7, 0.04, '#8d9496', 16, false, 'metal');
+      k.cone(x, 1.7, 0, 0.74, 0.5, '#8d9496', 16, 'metal');
+      k.box(x, 0, 0.66, 0.3, 0.45, 0.08, '#55605f', 0, 'metal');
     }
     clutter(k, 2.4, 2.6, 5);
   },
@@ -245,6 +250,33 @@ const builders = {
       k.cone(0.2, 0.13, z, 0.02, 0.1, WOOD);
     }
   },
+  pier(k, g) {
+    // Lakeside Pier & Boats: timber pilings, planked jetty, harbour shed, colourful beach parasols & two boats.
+    k.box(-0.75, 0, 0, 1.2, 0.06, 1.7, '#d6c298'); // sandy shore apron
+    k.box(-0.75, 0.06, -0.35, 0.95, 0.62, 0.82, PLASTER); // harbour shed
+    k.gable(-0.75, 0.68, -0.35, 1.15, 0.34, 1.0, THATCH, THATCH_DARK, false);
+    k.box(-0.75, 0.06, 0.07, 0.26, 0.45, 0.03, DARK);
+    // Wooden jetty deck extending forward (+x).
+    k.box(0.45, 0.14, 0, 1.95, 0.07, 0.72, '#8b643d');
+    for (let px = -0.4; px <= 1.35; px += 0.44) {
+      for (const pz of [-0.3, 0.3]) k.cyl(px, -0.1, pz, 0.04, 0.045, 0.32, '#5c3d22', 6);
+    }
+    // Harbour lantern post.
+    k.cyl(1.32, 0.17, -0.28, 0.03, 0.035, 0.78, '#3f4549', 6);
+    k.box(1.32, 0.98, -0.28, 0.12, 0.13, 0.12, '#ffd666');
+    // Colourful shore parasols.
+    for (const [ux, uz, col] of [[-0.85, 0.5, '#d94f3d'], [-0.38, 0.56, '#2b78c5']]) {
+      k.cyl(ux, 0.04, uz, 0.02, 0.02, 0.55, WOOD, 5);
+      k.cone(ux, 0.58, uz, 0.28, 0.12, col, 8);
+    }
+    // Two moored Lake Malawi white/timber boats.
+    for (const [bx, bz] of [[0.65, 0.62], [1.22, -0.64]]) {
+      k.box(bx, 0.05, bz, 0.66, 0.12, 0.26, '#f4f1ea');
+      k.box(bx, 0.13, bz, 0.38, 0.07, 0.2, '#7a5230');
+      k.box(bx + 0.14, 0.2, bz, 0.16, 0.12, 0.18, '#e8e4dc');
+    }
+    addSign(g, ['PIER', 0.65, 0.18, '#1f5f8b', '#ffffff'], -0.75, 0.62, 0.08);
+  },
   woodlot(k) {
     for (let x = -1.5; x <= 1.5; x += 0.75) {
       for (let z = -1.5; z <= 1.5; z += 0.75) {
@@ -266,10 +298,10 @@ const builders = {
   borehole(k, g, b) {
     k.cyl(0, 0, 0, 0.8, 0.85, 0.1, CONCRETE, 16);
     k.cyl(0, 0.1, 0, 0.66, 0.66, 0.02, '#8d877b', 16);
-    k.cyl(0, 0.1, -0.1, 0.09, 0.11, 0.55, '#6f8791', 8);
-    k.box(0, 0.6, -0.1, 0.2, 0.2, 0.26, '#6f8791');
-    k.rod([0, 0.75, -0.1], [-0.55, b.broken ? 0.3 : 0.98, -0.1], 0.028, '#5b6d75');
-    k.rod([0, 0.68, -0.05], [0.12, 0.56, 0.3], 0.03, '#6f8791');
+    k.cyl(0, 0.1, -0.1, 0.09, 0.11, 0.55, '#6f8791', 8, false, 'metal');
+    k.box(0, 0.6, -0.1, 0.2, 0.2, 0.26, '#6f8791', 0, 'metal');
+    k.rod([0, 0.75, -0.1], [-0.55, b.broken ? 0.3 : 0.98, -0.1], 0.028, '#5b6d75', 5, 'metal');
+    k.rod([0, 0.68, -0.05], [0.12, 0.56, 0.3], 0.03, '#6f8791', 5, 'metal');
     k.cyl(0.14, 0.12, 0.34, 0.12, 0.1, 0.2, '#2e6fb5', 10);
     clutter(k, 1.7, 1.9, 5);
   },
@@ -277,16 +309,16 @@ const builders = {
     k.box(0, 0, 0, 1.9, 0.08, 1.9, CONCRETE);
     k.box(0.45, 0.08, -0.4, 0.75, 0.75, 0.75, '#b7b2a3');
     k.gable(0.45, 0.83, -0.4, 0.95, 0.22, 0.95, IRON, '#b7b2a3');
-    k.cyl(-0.45, 0.08, -0.1, 0.04, 0.05, 1.1, '#666', 6);
+    k.cyl(-0.45, 0.08, -0.1, 0.04, 0.05, 1.1, '#666', 6, false, 'metal');
     solarPanel(k, -0.45, 1.25, -0.1, 0.95, 0.75);
-    k.rod([0.45, 0.35, 0], [0.45, 0.35, 0.6], 0.04, '#2e6fb5');
+    k.rod([0.45, 0.35, 0], [0.45, 0.35, 0.6], 0.04, '#2e6fb5', 5, 'metal');
     clutter(k, 1.7, 1.9, 3);
   },
   kiosk(k, g) {
     k.box(0, 0, -0.2, 1.3, 0.95, 0.9, '#8fbcd4');
     k.gable(0, 0.95, -0.2, 1.55, 0.25, 1.2, IRON, '#8fbcd4');
-    k.box(0, 0.45, 0.26, 0.7, 0.35, 0.04, DARK);
-    for (const x of [-0.35, 0.35]) k.rod([x, 0.3, 0.25], [x, 0.3, 0.48], 0.03, '#555');
+    k.box(0, 0.45, 0.26, 0.7, 0.35, 0.04, DARK, 0, 'glass');
+    for (const x of [-0.35, 0.35]) k.rod([x, 0.3, 0.25], [x, 0.3, 0.48], 0.03, '#555', 5, 'metal');
     clutter(k, 1.5, 1.8, 5);
     addSign(g, ['MADZI · WATER', 1.1, 0.22, '#1f5f8b', '#ffffff'], 0, 0.88, 0.27);
   },
@@ -294,8 +326,8 @@ const builders = {
     for (const x of [-0.42, 0.42]) {
       k.box(x, 0, 0, 0.7, 0.85, 0.8, BRICK_DARK);
       k.box(x, 0, 0.41, 0.32, 0.65, 0.03, WOOD);
-      k.add(new THREE.BoxGeometry(0.82, 0.04, 0.98), IRON, x, 0.9, 0, 0.14);
-      k.cyl(x + 0.2, 0.7, -0.3, 0.05, 0.05, 0.65, '#444', 6);
+      k.add(new THREE.BoxGeometry(0.82, 0.04, 0.98), IRON, x, 0.9, 0, 0.14, 0, 0, 0.05, 'metal');
+      k.cyl(x + 0.2, 0.7, -0.3, 0.05, 0.05, 0.65, '#444', 6, false, 'metal');
     }
   },
   chigayo(k, g) {
@@ -371,11 +403,11 @@ const builders = {
   workshop(k) {
     fence(k, 3.8, 2.8, { color: '#777', h: 0.35 });
     k.box(0, 0, -0.3, 3.4, 1.3, 2.0, '#8a8f92');
-    k.box(0, 1.3, -0.3, 3.6, 0.14, 2.2, IRON);
+    k.box(0, 1.3, -0.3, 3.6, 0.14, 2.2, IRON, 0, 'metal');
     for (let i = 0; i < 6; i++) {
-      k.box(-1.3 + i * 0.52, 1.44, -0.3, 0.44, 0.06, 2.0, '#aeb5b8', 0.18);
+      k.box(-1.3 + i * 0.52, 1.44, -0.3, 0.44, 0.06, 2.0, '#aeb5b8', 0.18, 'metal');
     }
-    k.box(1.5, 0, 0.95, 0.5, 0.6, 0.3, '#5c6164');
+    k.box(1.5, 0, 0.95, 0.5, 0.6, 0.3, '#5c6164', 0, 'metal');
   },
   garden(k) {
     // Raised stone-edged bed filled with dark loam, blooms, shrubs, and a bench.
@@ -394,9 +426,11 @@ const builders = {
     for (const lx of [-0.42, 0.42]) k.box(lx, 0, 0.72, 0.09, 0.24, 0.2, '#5c4028');
   },
   plaza(k) {
-    // Circular paved gathering plaza shaded by a young baobab tree.
+    // Circular cobblestone plaza shaded by a stone-ringed baobab tree & corner lanterns.
     k.cyl(0, 0, 0, 1.45, 1.5, 0.1, '#c9c1b0', 16);
     k.cyl(0, 0.1, 0, 1.12, 1.12, 0.02, '#dfd7c5', 16);
+    // Low stone tree-planter kerb around the baobab.
+    k.cyl(0, 0.12, 0, 0.52, 0.55, 0.18, '#a49b89', 10);
     // Low stone seating segments around the edge.
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
@@ -411,10 +445,10 @@ const builders = {
       k.ball(end[0], end[1] + 0.08, end[2], 0.36, '#5c7c32', 0.58, 1);
     }
     k.ball(0, 2.05, 0, 0.44, '#6d8d3b', 0.62, 1);
-    // Corner low garden bollards.
+    // Corner low garden bollards with glowing lanterns.
     for (const [bx, bz] of [[-1.18, -1.18], [1.18, -1.18], [-1.18, 1.18], [1.18, 1.18]]) {
-      k.cyl(bx, 0, bz, 0.06, 0.07, 0.42, '#5c6164', 6);
-      k.box(bx, 0.42, bz, 0.12, 0.12, 0.12, '#ffd666');
+      k.cyl(bx, 0, bz, 0.06, 0.07, 0.5, '#4c5154', 6);
+      k.box(bx, 0.5, bz, 0.13, 0.13, 0.13, '#ffd666');
     }
   },
   pitch(k) {
@@ -439,6 +473,169 @@ const builders = {
     }
     // Football at center spot.
     k.ball(0, 0.14, 0, 0.075, '#f6f6f6', 1, 1);
+  },
+  arch(k, g) {
+    // Carved timber entrance archway with stone plinths, thatch cap and hanging lanterns.
+    for (const x of [-0.74, 0.74]) {
+      k.box(x, 0, 0, 0.34, 0.24, 0.36, '#9e9585');
+      k.cyl(x, 0.24, 0, 0.1, 0.12, 1.38, '#5c3c24', 8);
+      k.box(x, 1.56, 0, 0.28, 0.12, 0.32, '#4a2e19');
+    }
+    k.box(0, 1.66, 0, 1.85, 0.16, 0.34, '#6b472b');
+    k.gable(0, 1.82, 0, 2.02, 0.34, 0.62, THATCH, THATCH_DARK, false);
+    k.box(0, 2.13, 0, 2.04, 0.06, 0.1, THATCH_DARK);
+    for (const x of [-0.52, 0.52]) {
+      k.cyl(x, 1.32, 0, 0.015, 0.015, 0.24, DARK, 4);
+      k.box(x, 1.18, 0, 0.13, 0.16, 0.13, '#ffd666');
+    }
+    addSign(g, ['WARM HEART OF THE VALLEY', 1.24, 0.22, '#3d2817', '#f5e2ba'], 0, 1.48, 0.18);
+  },
+  baobabseat(k) {
+    // Shaded stone-and-timber reading ring beneath a young baobab tree.
+    k.cyl(0, 0, 0, 0.88, 0.92, 0.08, '#c6bead', 12);
+    k.cyl(0, 0.08, 0, 0.72, 0.72, 0.02, '#dfd7c5', 12);
+    k.cyl(0, 0.08, 0, 0.15, 0.24, 1.15, '#987b64', 9);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + 0.3;
+      const end = [Math.cos(a) * 0.55, 1.38 + (i % 2) * 0.16, Math.sin(a) * 0.55];
+      k.rod([0, 1.02, 0], end, 0.065, '#8a6f5b');
+      k.ball(end[0], end[1] + 0.06, end[2], 0.28, '#5f8234', 0.62, 1);
+    }
+    k.ball(0, 1.56, 0, 0.34, '#6d913c', 0.65, 1);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + 0.5;
+      k.add(new THREE.BoxGeometry(0.56, 0.14, 0.2), WOOD, Math.cos(a) * 0.64, 0.22, Math.sin(a) * 0.64, 0, -a + Math.PI / 2, 0);
+      k.add(new THREE.BoxGeometry(0.56, 0.18, 0.05), '#523620', Math.cos(a) * 0.72, 0.34, Math.sin(a) * 0.72, 0, -a + Math.PI / 2, 0);
+    }
+    k.box(0.32, 0.3, 0.55, 0.16, 0.04, 0.12, '#f5ebd6');
+  },
+  flowerwalk(k) {
+    // Stepping-stone garden path lined with purple jacaranda blooms and twin lanterns.
+    k.box(0, 0, 0, 1.85, 0.06, 1.85, '#b6ae9d');
+    for (let z = -0.7; z <= 0.71; z += 0.35) {
+      k.box(0, 0.07, z, 0.68, 0.04, 0.26, '#e2dac7');
+    }
+    const petals = ['#8b5cf6', '#a855f7', '#f5a623', '#ff6b4a'];
+    for (const sx of [-0.62, 0.62]) {
+      k.box(sx, 0.07, 0, 0.44, 0.1, 1.65, '#5a3f28');
+      for (let i = 0; i < 6; i++) {
+        const z = -0.68 + i * 0.27;
+        k.ball(sx, 0.18, z, 0.1, '#3e7a37', 0.85, 1);
+        k.ball(sx, 0.26, z, 0.07, petals[(i + (sx > 0 ? 1 : 0)) % petals.length], 0.9, 1);
+      }
+      k.cyl(sx, 0.06, -0.72, 0.035, 0.045, 0.64, '#3f4549', 6);
+      k.box(sx, 0.72, -0.72, 0.12, 0.12, 0.12, '#ffd666');
+    }
+    for (const [tx, tz] of [[-0.64, 0.64], [0.64, -0.58]]) {
+      k.cyl(tx, 0.1, tz, 0.045, 0.06, 0.85, WOOD, 6);
+      k.ball(tx, 1.05, tz, 0.34, '#8b5cf6', 0.7, 1);
+      k.ball(tx + 0.08, 0.98, tz - 0.05, 0.24, '#a855f7', 0.75, 1);
+    }
+  },
+  gazebo(k) {
+    // Octagonal thatched pavilion with perimeter benches and a carved talking drum.
+    k.cyl(0, 0, 0, 0.92, 0.96, 0.14, '#c7bfb0', 8);
+    k.cyl(0, 0.14, 0, 0.8, 0.8, 0.04, '#a4513a', 8);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      k.cyl(Math.cos(a) * 0.74, 0.16, Math.sin(a) * 0.74, 0.035, 0.045, 1.05, WOOD, 6);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      k.add(new THREE.BoxGeometry(0.46, 0.12, 0.18), WOOD, Math.cos(a) * 0.52, 0.3, Math.sin(a) * 0.52, 0, -a + Math.PI / 2, 0);
+    }
+    k.cone(0, 1.16, 0, 1.12, 0.62, THATCH, 8);
+    k.cone(0, 1.54, 0, 0.58, 0.36, THATCH_DARK, 8);
+    k.ball(0, 1.9, 0, 0.09, THATCH_DARK);
+    // Ceremonial ngoma drum inside the gazebo.
+    k.cyl(0, 0.18, 0, 0.11, 0.08, 0.32, '#5c3c24', 8);
+    k.cyl(0, 0.49, 0, 0.11, 0.11, 0.03, '#efe4cc', 8);
+  },
+  homestead(k, g, b, state) {
+    // Personal Chief's Compound: veranda cottage, woven reed courtyard, hearth, fruit orchard & pets.
+    k.box(0, 0, 0, 2.75, 0.06, 2.75, '#bfa882');
+    fence(k, 2.65, 2.65, { gap: 0.9, color: '#8a663b', h: 0.34 });
+    // Chief's cottage with plaster trim & cool verandah.
+    k.box(-0.35, 0.06, -0.42, 1.45, 0.08, 1.35, '#9d8c75');
+    k.box(-0.35, 0.14, -0.52, 1.24, 0.72, 1.02, PLASTER);
+    k.box(-0.35, 0.14, -0.01, 0.28, 0.56, 0.04, '#5a3820');
+    k.box(0.02, 0.42, -0.01, 0.24, 0.22, 0.04, '#33454d', 0, 'glass');
+    k.gable(-0.35, 0.86, -0.44, 1.68, 0.52, 1.56, THATCH, THATCH_DARK, false);
+    k.box(-0.35, 1.35, -0.44, 1.7, 0.07, 0.12, THATCH_DARK);
+    // Verandah pillars, carved stools & clay water pot.
+    for (const vx of [-0.94, 0.24]) k.cyl(vx, 0.14, 0.18, 0.035, 0.04, 0.72, WOOD, 6);
+    for (const sx of [-0.74, -0.5]) {
+      k.cyl(sx, 0.14, 0.06, 0.08, 0.09, 0.16, '#694225', 8);
+    }
+    k.ball(0.15, 0.24, 0.08, 0.11, '#9d5336', 0.9, 1);
+    // Warm cooking hearth in courtyard corner.
+    k.cyl(-0.88, 0.06, 0.72, 0.18, 0.2, 0.08, '#7a4b32', 8);
+    k.ball(-0.88, 0.14, 0.72, 0.09, '#e86f2c', 0.6, 1);
+    // Dynamic Fruit Orchard (up to 6 planted trees).
+    const orchardSlots = [
+      [0.82, -0.78], [0.88, 0.04], [0.82, 0.82],
+      [-0.86, -0.92], [0.22, 0.88], [-0.34, 0.88],
+    ];
+    const trees = Array.isArray(state?.orchard) ? state.orchard : [];
+    trees.slice(0, orchardSlots.length).forEach((tree, idx) => {
+      const [tx, tz] = orchardSlots[idx];
+      const kind = tree?.kind || 'mango';
+      if (kind === 'mango') {
+        k.cyl(tx, 0.06, tz, 0.055, 0.08, 0.56, WOOD, 6);
+        k.ball(tx, 0.78, tz, 0.34, '#3c6e2f', 0.82, 1);
+        k.ball(tx + 0.1, 0.72, tz + 0.08, 0.22, '#4a8038', 0.85, 1);
+        for (const [fx, fy, fz] of [[0.14, 0.56, 0.16], [-0.15, 0.6, 0.12], [0.06, 0.64, -0.16]]) {
+          k.ball(tx + fx, fy, tz + fz, 0.045, '#f29b1d');
+        }
+      } else if (kind === 'pawpaw') {
+        k.cyl(tx, 0.06, tz, 0.038, 0.05, 0.76, '#756648', 6);
+        for (let a = 0; a < 5; a++) {
+          const ang = (a / 5) * Math.PI * 2;
+          k.add(new THREE.BoxGeometry(0.32, 0.03, 0.1), '#4e8a38', tx + Math.cos(ang) * 0.16, 0.86, tz + Math.sin(ang) * 0.16, 0, -ang, 0.25);
+        }
+        for (let f = 0; f < 3; f++) {
+          const ang = f * 2.1;
+          k.ball(tx + Math.cos(ang) * 0.06, 0.74, tz + Math.sin(ang) * 0.06, 0.052, '#c8d63e', 1.35, 1);
+        }
+      } else if (kind === 'banana') {
+        k.cyl(tx, 0.06, tz, 0.045, 0.055, 0.5, '#647d34', 6);
+        for (let a = 0; a < 5; a++) {
+          const ang = (a / 5) * Math.PI * 2 + 0.2;
+          k.add(new THREE.BoxGeometry(0.36, 0.025, 0.14), '#5ea03a', tx + Math.cos(ang) * 0.17, 0.62, tz + Math.sin(ang) * 0.17, 0, -ang, -0.28);
+        }
+        k.box(tx + 0.08, 0.44, tz + 0.08, 0.07, 0.16, 0.07, '#f4cb29');
+      } else {
+        k.cyl(tx, 0.06, tz, 0.05, 0.07, 0.62, '#5a3d26', 6);
+        k.ball(tx, 0.82, tz, 0.31, '#33622c', 0.9, 1);
+        for (const [fx, fy, fz] of [[0.12, 0.62, 0.14], [-0.14, 0.64, 0.1]]) {
+          k.ball(tx + fx, fy, tz + fz, 0.042, '#2d531e', 1.25, 1);
+        }
+      }
+    });
+    // Dynamic Friendly Pets.
+    const pets = Array.isArray(state?.pets) ? state.pets : [];
+    if (pets.includes('dog')) {
+      k.box(0.45, 0.16, 0.48, 0.24, 0.13, 0.11, '#b86e33');
+      k.box(0.57, 0.26, 0.48, 0.11, 0.11, 0.1, '#b86e33');
+      k.box(0.31, 0.22, 0.48, 0.08, 0.04, 0.04, '#8f4f22');
+      for (const [lx, lz] of [[0.36, 0.44], [0.54, 0.44], [0.36, 0.52], [0.54, 0.52]]) {
+        k.box(lx, 0.06, lz, 0.035, 0.11, 0.035, '#9e5c29');
+      }
+    }
+    if (pets.includes('pigeons')) {
+      k.cyl(-0.88, 0.06, -0.05, 0.03, 0.035, 1.35, WOOD, 6);
+      k.box(-0.88, 1.42, -0.05, 0.32, 0.24, 0.28, PLASTER);
+      k.gable(-0.88, 1.66, -0.05, 0.38, 0.16, 0.34, THATCH, THATCH_DARK, false);
+      for (const [px, py, pz] of [[-0.95, 1.84, -0.02], [-0.79, 1.84, -0.08], [-0.76, 1.54, 0.1]]) {
+        k.ball(px, py, pz, 0.045, '#f8f6ef', 0.85, 1);
+      }
+    }
+    if (pets.includes('guineafowl')) {
+      for (const [gx, gz] of [[0.42, -0.2], [0.56, -0.08], [0.36, -0.04]]) {
+        k.ball(gx, 0.14, gz, 0.07, '#465466', 0.85, 1);
+        k.ball(gx + 0.05, 0.21, gz, 0.032, '#e2e8f0');
+      }
+    }
   },
   monument(k, g) {
     k.cyl(0, 0, 0, 2.25, 2.25, 0.22, '#c8c3b6', 12);
@@ -484,9 +681,9 @@ const builders = {
     k.box(0, 0, 0, 5.8, 0.1, 4.8, CONCRETE);
     for (const x of [-1.6, 0, 1.6]) ironHouse(k, x, -0.5, 1.5, 2.8, { wall: '#c7b9a0', h: 1.5, rise: 0.55, door: DARK });
     k.cyl(2.4, 0, -1.9, 0.22, 0.28, 3.4, BRICK_DARK, 10);
-    for (const x of [-2.1, -1.25]) k.cyl(x, 0, 1.5, 0.38, 0.38, 1.1, '#b9bfc0', 12);
-    k.box(1.4, 0.1, 1.6, 1.3, 0.55, 0.65, '#2f6e9c');
-    k.box(2.25, 0.1, 1.6, 0.4, 0.75, 0.65, '#c8c8c8');
+    for (const x of [-2.1, -1.25]) k.cyl(x, 0, 1.5, 0.38, 0.38, 1.1, '#b9bfc0', 12, false, 'metal');
+    k.box(1.4, 0.1, 1.6, 1.3, 0.55, 0.65, '#2f6e9c', 0, 'metal');
+    k.box(2.25, 0.1, 1.6, 0.4, 0.75, 0.65, '#c8c8c8', 0, 'metal');
     for (const x of [1.0, 1.8, 2.25]) k.add(new THREE.CylinderGeometry(0.16, 0.16, 0.75, 10), '#1c1c1c', x, 0.16, 1.6, Math.PI / 2);
     addSign(g, ['M’MUDZI AGRO-PROCESSING', 3.0, 0.36, '#efe6d0', '#3a2a14'], 0, 1.25, 0.93);
   },
@@ -523,8 +720,16 @@ const builders = {
     addSign(g, ['POLICE', 0.9, 0.24, '#1d3b72', '#ffffff'], 0.1, 0.82, 0.43);
   },
   hall(k, g) {
-    ironHouse(k, 0, -0.3, 3.1, 2.3, { wall: PLASTER, h: 1.15, rise: 0.6 });
-    addSign(g, ['COMMUNITY HALL', 1.7, 0.28, '#5a2d18', '#f4e9c8'], 0.2, 0.98, 0.88);
+    ironHouse(k, 0, -0.35, 3.1, 2.2, { wall: PLASTER, h: 1.15, rise: 0.6 });
+    // Cozy outdoor timber picnic tables & benches in front of the hall.
+    for (const tx of [-0.95, 0.95]) {
+      k.box(tx, 0.24, 1.25, 0.62, 0.04, 0.34, WOOD);
+      k.box(tx, 0.12, 1.04, 0.62, 0.04, 0.12, '#7d5634');
+      k.box(tx, 0.12, 1.46, 0.62, 0.04, 0.12, '#7d5634');
+      k.box(tx - 0.22, 0, 1.25, 0.06, 0.24, 0.34, '#543820');
+      k.box(tx + 0.22, 0, 1.25, 0.06, 0.24, 0.34, '#543820');
+    }
+    addSign(g, ['COMMUNITY HALL', 1.7, 0.28, '#5a2d18', '#f4e9c8'], 0.2, 0.98, 0.78);
   },
   hospital(k, g) {
     k.box(0, 0, 0, 5.8, 0.08, 4.8, CONCRETE);
@@ -609,7 +814,7 @@ export function cropMesh(crop, def, material, density = 1) {
 
 export const ALL_MODELS = { ...BUILDINGS, ...MATERIAL_BUILDINGS };
 
-export function createModel(b) {
+export function createModel(b, state = null) {
   const def = ALL_MODELS[b.type];
   reseed(b.id * 13 + 1);
   const group = new THREE.Group();
@@ -630,9 +835,9 @@ export function createModel(b) {
     for (let i = 0; i < 4; i++) k.box(w * 0.4, i * 0.11, d * 0.5, 0.55, 0.095, 0.35, BRICK_DARK);
     k.cone(-w * 0.45, 0.1, d * 0.45, 0.45, 0.3, '#b9804f', 8);
   } else {
-    builders[b.type](k, group, b);
+    builders[b.type](k, group, b, state);
   }
-  group.add(k.mesh());
+  for (const m of k.meshes()) group.add(m);
   group.userData.id = b.id;
   return group;
 }

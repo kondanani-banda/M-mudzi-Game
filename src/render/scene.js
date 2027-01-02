@@ -1,16 +1,19 @@
 // The 3D world: terrain, river, vegetation, buildings, weather and camera.
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BUILDINGS, MATERIAL_BUILDINGS, COVERAGE, ROAD_DEFS, SERVICE_GROUPS, isRainy } from '../sim/data.js';
 import {
-  HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T, distToPolyline, terrainAt,
+  HILL, MAP_H, MAP_W, RIVER, RIVER_HALF_WIDTH, ROADS, ROAD_HALF_WIDTH, T,
+  distToPolyline, getMapLayout, terrainAtMap,
 } from '../sim/map.js';
 import { coverageAt, footprint, homeStatus } from '../sim/game.js';
-import { Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
+import { FOLIAGE, FOLIAGE_TWO, Kit, MATERIAL, SOLID, reseed, rnd } from './kit.js';
+import { createTerrainMaps, createWaterNormalMap } from './textures.js';
 import { BuildingBatch } from './batch.js';
 import { createModel, cropMesh } from './models.js';
 import { QUALITY, zoomFactor } from './perf.js';
-import { cameraTouches } from '../ui/touch.js';
+import { cameraTouches, classifyWheel } from '../ui/touch.js';
 
 const smooth = (a, b, v) => {
   const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
@@ -32,39 +35,25 @@ function noise(x, z) {
   return a + (b - a) * fz;
 }
 
-const riverDist = (x, z) => distToPolyline(x, z, RIVER);
-const roadDist = (x, z) => Math.min(...ROADS.map((r) => distToPolyline(x, z, r)));
+const DEFAULT_LAYOUT = getMapLayout('valley', 0);
+const riverDist = (x, z, layout = DEFAULT_LAYOUT) => distToPolyline(x, z, layout.river || RIVER);
+const roadDist = (x, z, layout = DEFAULT_LAYOUT) => Math.min(...(layout.roads || ROADS).map((r) => distToPolyline(x, z, r)));
 
 // Buildings are batched per map chunk (see render/batch.js).
 const CHUNK_W = MAP_W / 4;
 const CHUNK_H = MAP_H / 4;
 
-export function heightAt(x, z) {
+export function heightAt(x, z, layout = DEFAULT_LAYOUT) {
   let h = 0;
-  const hill = Math.hypot(x - HILL.x, z - HILL.z);
-  h += 5.5 * smooth(HILL.r + 1, 0, hill) * (0.75 + 0.5 * noise(x * 0.35, z * 0.35));
+  for (const hl of layout.hills || [HILL]) {
+    const hill = Math.hypot(x - hl.x, z - hl.z);
+    h += 5.5 * smooth(hl.r + 1, 0, hill) * (0.75 + 0.5 * noise(x * 0.35, z * 0.35));
+  }
   const outside = Math.max(0, -x, x - MAP_W, -z, z - MAP_H);
   h += smooth(1, 22, outside) * noise(x * 0.09, z * 0.09) * 3.2;
-  const rd = riverDist(x, z);
+  const rd = riverDist(x, z, layout);
   h = h * smooth(2, 7, rd) - 0.75 * smooth(RIVER_HALF_WIDTH + 0.7, RIVER_HALF_WIDTH - 0.6, rd);
   return h;
-}
-
-function grainTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const g = c.getContext('2d');
-  g.fillStyle = '#f6f6f6';
-  g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 9000; i++) {
-    const v = Math.floor(195 + Math.random() * 60);
-    g.fillStyle = `rgb(${v},${v},${v})`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 2.5, 1 + Math.random() * 2.5);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(30, 25);
-  return t;
 }
 
 // `round` is the icosahedron detail of the leaf clusters: 1 is a smooth-ish
@@ -134,23 +123,34 @@ export class World {
     // on the map was re-rendered into the depth map for shadows nobody sees.
     this.shadowExtent = quality.shadowExtent ?? 40;
     this.treeShadows = quality.treeShadows ?? true;
+    this.lowDetail = !this.treeShadows && (quality.pixelRatio ?? 1.5) <= 1;
     this.sunAt = [28, 22];
     this.smokeCap = quality.smoke ?? 60;
+    this.smokeHidden = false;
     this.shadowClock = 0;
+    this.shadowDirty = true;
+    this.fireflyClock = 0;
     this.renderer = new THREE.WebGLRenderer({ antialias: quality.antialias === true, powerPreference: 'high-performance' });
+    const gl = this.renderer.getContext?.();
+    const dbg = gl?.getExtension?.('WEBGL_debug_renderer_info');
+    const gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+    this.isSoftware = /swiftshader|llvmpipe|software|mesa offscreen/i.test(gpuName);
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, quality.pixelRatio ?? 1.5);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = quality.shadows !== false;
     // Shadow maps are refreshed on a schedule (see animate) instead of every
     // frame; a static village needs none at all.
     this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.shadowMap.type = (this.isSoftware || !this.treeShadows) ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#bcd6e6');
-    this.scene.fog = new THREE.Fog('#c3d6dc', 60, 165);
+    this.scene.fog = new THREE.Fog('#c3d6dc', 68, 210);
+    this.ensureEnvironment(!this.isSoftware && !this.lowDetail);
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.5, 500);
     this.controls = new MapControls(this.camera, this.renderer.domElement);
     Object.assign(this.controls, {
@@ -169,19 +169,47 @@ export class World {
       this.followActive = false;
     });
     // On a phone, one finger pans the village and two fingers pinch-zoom or
-    // twist-rotate. Desktop keeps its usual left-orbit / right-pan mapping.
+    // twist-rotate. Desktop keeps its usual left-pan / middle-zoom / right-orbit mapping.
     this.controls.touches = cameraTouches(THREE);
+    const canvasEl = this.renderer.domElement;
+    // Prevent Windows Chrome/Edge middle-click autoscroll icon and browser back/forward side clicks.
+    canvasEl.addEventListener('mousedown', (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+    canvasEl.addEventListener('auxclick', (e) => {
+      if (e.button === 1 || e.button === 3 || e.button === 4) e.preventDefault();
+    });
+    // Support horizontal smart mouse wheels, precision touchpad 2D pan, and Shift+wheel rotation.
+    canvasEl.addEventListener('wheel', (e) => {
+      if (!this.controls.enabled) return;
+      const gesture = classifyWheel(e);
+      if (gesture.mode === 'pan') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.focusGoal = null;
+        this.showcaseOrbit = false;
+        this.followActive = false;
+        this.controls.pan(-gesture.dx, -gesture.dy);
+      } else if (gesture.mode === 'rotate') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.focusGoal = null;
+        this.showcaseOrbit = false;
+        this.followActive = false;
+        this.controls.rotateLeft(gesture.delta * 0.0035);
+      }
+    }, { capture: true, passive: false });
     this.resetCamera();
 
-    this.hemi = new THREE.HemisphereLight('#e8f2ff', '#b98a62', 1.9);
-    this.sun = new THREE.DirectionalLight('#ffe6bd', 2.5);
+    this.hemi = new THREE.HemisphereLight('#e8f2ff', '#b98a62', 1.55);
+    this.sun = new THREE.DirectionalLight('#ffe8c4', 2.45);
     this.sun.position.set(-4, 30, 40);
     this.sun.target.position.set(28, 0, 22);
     this.sun.castShadow = quality.shadows !== false;
     this.sun.shadow.mapSize.set(quality.shadowSize || 512, quality.shadowSize || 512);
     this.applyShadowBox();
-    this.sun.shadow.bias = -0.0005;
-    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.035;
     this.scene.add(this.hemi, this.sun, this.sun.target);
 
     // Buildings are merged into one mesh per map chunk, so a town of hundreds
@@ -193,6 +221,9 @@ export class World {
     this.wet = null;
     this.layoutKey = '';
     this.quality = null;
+    this.mapSeed = 0;
+    this.geoKey = 'valley:0';
+    this.layout = getMapLayout('valley', 0);
     this.makeTerrain();
     this.makeRiver();
     this.makeMountains();
@@ -256,20 +287,104 @@ export class World {
     this.makeStreetlamps();
     this.makeWelcomeSign();
     this.makeBunting();
+    this.makeMatchProps();
     this.makeCanoes();
     this.makeBirds();
     this.makeFireflies();
     this.makeNightSky();
+    this.makeBraziers();
+    this.skyMode = 'auto';
+    this.brazierSpots = [];
     this.lightningFlash = 0;
     this.lightningNow = false;
     this.nextLightning = 12;
     this.resize();
   }
 
-  // While placing or erasing, the drag belongs to the map editor, not the
-  // camera — otherwise road-painting twists the view under your finger.
+  setGeography(biome = 'valley', mapSeed = 0) {
+    const seed = Number(mapSeed) || 0;
+    const nextLayout = getMapLayout(biome || 'valley', seed);
+    const key = `${nextLayout.biome}:${seed}`;
+    if (key === this.geoKey) return;
+    this.geoKey = key;
+    this.mapSeed = seed;
+    this.layout = nextLayout;
+
+    if (this.ground) {
+      this.scene.remove(this.ground);
+      this.ground.geometry.dispose();
+      this.ground.material.dispose();
+      this.ground = null;
+    }
+    this.palettes = null;
+    if (this.water) {
+      this.scene.remove(this.water);
+      this.water.geometry.dispose();
+      this.water.material.dispose();
+      this.water = null;
+    }
+    if (this.mountainGroup) {
+      this.scene.remove(this.mountainGroup);
+      this.mountainGroup.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      });
+      this.mountainGroup = null;
+    }
+    if (this.vegetation) {
+      for (const { mesh } of this.vegetation) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.dispose();
+      }
+      this.vegetation = null;
+    }
+    if (this.bridgeRoadMesh) {
+      this.scene.remove(this.bridgeRoadMesh);
+      this.bridgeRoadMesh.geometry.dispose();
+      this.bridgeRoadMesh.material.dispose();
+      this.bridgeRoadMesh = null;
+    }
+    if (this.lampGroup) {
+      this.scene.remove(this.lampGroup);
+      this.lampGroup = null;
+      this.lampHalos = [];
+    }
+
+    this.makeTerrain();
+    this.makeRiver();
+    this.makeMountains();
+    this.makeVegetation();
+    this.makeBridge();
+    this.makeStreetlamps();
+    this.rebuildCanoePts();
+    this.rebuildFireflySpots();
+    if (this.signGroup) this.signGroup.position.y = heightAt(23.2, 28.4, this.layout);
+    if (this.birds?.length) {
+      const h0 = (this.layout.hills && this.layout.hills[0]) || HILL;
+      this.birds.forEach((b, i) => {
+        if (i < 4) { b.cx = h0.x + 8; b.cz = h0.z + 9; }
+      });
+    }
+    this.wet = null;
+    this.roadKey = '';
+    this.layoutKey = '';
+    this.pinKey = '';
+    this.buntingKey = '';
+    this.needFullVegetation = true;
+    this.applyZoomDetail(true);
+  }
+
+  // While placing, moving, or erasing, primary left-drag / one-finger drag belongs
+  // to the map editor, while right-drag orbit, middle-drag zoom, wheel, and pinch remain active.
   setPaintMode(active) {
-    this.controls.enabled = !active;
+    this.paintMode = Boolean(active);
+    this.controls.mouseButtons = active
+      ? { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
+      : { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+    this.controls.touches = active
+      ? { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE }
+      : cameraTouches(THREE);
   }
 
   resetCamera() {
@@ -306,6 +421,12 @@ export class World {
       this.focusGoal = null;
       this.rotateGoal = 0;
     }
+  }
+
+  setSkyMode(mode) {
+    const valid = ['auto', 'dawn', 'noon', 'sunset', 'night'];
+    this.skyMode = valid.includes(mode) ? mode : 'auto';
+    return this.skyMode;
   }
 
   // Captures the live 3D canvas as a stamped PNG postcard download.
@@ -395,6 +516,45 @@ export class World {
     if (this.renderer) this.renderer.shadowMap.needsUpdate = true;
   }
 
+  ensureEnvironment(enable) {
+    if (!this.scene) return;
+    if (!enable || this.isSoftware) {
+      if (this.scene.environment) {
+        this.scene.environment = null;
+      }
+      return;
+    }
+    if (!this.envRT) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      pmrem.compileEquirectangularShader();
+      this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      pmrem.dispose();
+    }
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.48;
+  }
+
+  makeWaterMaterial(simple) {
+    const rainy = Boolean(this.waterRainy);
+    const common = {
+      color: rainy ? '#3b6d75' : '#2e6f82',
+      roughness: rainy ? 0.22 : 0.14,
+      metalness: simple ? 0.14 : 0.08,
+      normalMap: this.waterNormal,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      envMapIntensity: 1.35,
+      side: THREE.FrontSide,
+      transparent: true,
+      opacity: 0.92,
+    };
+    if (simple) return new THREE.MeshStandardMaterial(common);
+    return new THREE.MeshPhysicalMaterial({
+      ...common,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.08,
+    });
+  }
+
   // Applies a quality tier: render resolution, shadow budget, how much scenery
   // and rain is drawn. Called by the frame-time governor as the device copes.
   setQuality(q) {
@@ -403,11 +563,25 @@ export class World {
     this.quality = q;
     this.shadowHz = q.shadowHz ?? 60;
     this.smokeCap = Math.min(this.smoke.length, q.smoke ?? 0);
+    this.smokeHidden = false;
     const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio);
     if (ratio !== this.pixelRatio) {
       this.pixelRatio = ratio;
       this.renderer.setPixelRatio(ratio);
       this.resize();
+    }
+    const nextLow = !(q.treeShadows ?? this.treeShadows) && ratio <= 1;
+    const lowChanged = nextLow !== this.lowDetail;
+    this.lowDetail = nextLow;
+    this.ensureEnvironment(!this.isSoftware && !this.lowDetail);
+    if (lowChanged && this.water) {
+      this.water.material.dispose();
+      this.water.material = this.makeWaterMaterial(this.lowDetail);
+    }
+    const nextShadowType = (this.isSoftware || !(q.treeShadows ?? this.treeShadows))
+      ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    if (this.renderer.shadowMap.type !== nextShadowType) {
+      this.renderer.shadowMap.type = nextShadowType;
     }
     const shadowsOn = q.shadows !== false;
     if (shadowsOn !== this.renderer.shadowMap.enabled) {
@@ -453,6 +627,7 @@ export class World {
     }
     const drops = Math.min(this.rainDrops, Math.max(120, Math.round(q.rain)));
     this.rain.geometry.setDrawRange(0, drops * 2);
+    this.shadowDirty = true;
   }
 
   thinVegetation(list, mesh, factor) {
@@ -490,10 +665,20 @@ export class World {
     geo.rotateX(-Math.PI / 2);
     geo.translate(x0 + w / 2, 0, z0 + d / 2);
     const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) pos.setY(i, heightAt(pos.getX(i), pos.getZ(i)));
+    for (let i = 0; i < pos.count; i++) pos.setY(i, heightAt(pos.getX(i), pos.getZ(i), this.layout));
     geo.computeVertexNormals();
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3));
-    this.ground = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, map: grainTexture() }));
+    this.terrainMaps ??= createTerrainMaps(256);
+    this.ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: this.terrainMaps.map,
+      normalMap: this.terrainMaps.normalMap,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughnessMap: this.terrainScale > 0.5 ? this.terrainMaps.roughnessMap : null,
+      roughness: 0.88,
+      metalness: 0.02,
+      envMapIntensity: 0.6,
+    }));
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
   }
@@ -529,6 +714,7 @@ export class World {
       out[i3 + 2] = c.b;
     };
 
+    const hills = this.layout?.hills || [HILL];
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
@@ -537,11 +723,12 @@ export class World {
       const village = smooth(19, 7, Math.hypot((x - 29) * 0.85, z - 27));
       const patch = smooth(0.45, 0.75, noise(x * 0.31 + 9, z * 0.31) * 0.65 + noise(x * 1.1, z * 1.1) * 0.35 + village * 0.3);
       const earthF = patch * (0.55 + village * 0.4);
-      const rd = roadDist(x, z) + (noise(x * 2.3, z * 2.3) - 0.5) * 0.5;
+      const rd = roadDist(x, z, this.layout) + (noise(x * 2.3, z * 2.3) - 0.5) * 0.5;
       const roadF = smooth(ROAD_HALF_WIDTH + 0.45, ROAD_HALF_WIDTH - 0.3, rd);
       const rutF = smooth(0.2, 0.05, Math.abs(rd - 0.42)) * 0.7;
-      const bankF = smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z));
-      const hill = smooth(HILL.r, 2, Math.hypot(x - HILL.x, z - HILL.z));
+      const bankF = smooth(RIVER_HALF_WIDTH + 1.3, RIVER_HALF_WIDTH, riverDist(x, z, this.layout));
+      let hill = 0;
+      for (const hl of hills) hill = Math.max(hill, smooth(hl.r, 2, Math.hypot(x - hl.x, z - hl.z)));
       const rockF = hill * smooth(0.52, 0.72, noise(x * 0.8, z * 0.8));
       const i3 = i * 3;
       shade(drySet, grass, earthF, roadF, rutF, bankF, rockF, dry, i3);
@@ -574,77 +761,120 @@ export class World {
   }
 
   makeRiver() {
-    const curve = new THREE.CatmullRomCurve3(RIVER.map(([x, z]) => new THREE.Vector3(x, 0, z)), false, 'centripetal', 0);
-    const far = [[24, -55], [32, -24]].map(([x, z]) => new THREE.Vector3(x, 0, z));
-    const pts = [...far, ...curve.getPoints(80), new THREE.Vector3(80, 0, 30), new THREE.Vector3(120, 0, 34)];
+    const river = this.layout?.river || RIVER;
+    const r0 = river[0];
+    const r1 = river[river.length - 1];
+    const curve = new THREE.CatmullRomCurve3(river.map(([x, z]) => new THREE.Vector3(x, 0, z)), false, 'centripetal', 0);
+    const far = [[r0[0] - 11, -55], [r0[0] - 3, -24]].map(([x, z]) => new THREE.Vector3(x, 0, z));
+    const pts = [...far, ...curve.getPoints(80), new THREE.Vector3(r1[0] + 20, 0, r1[1] + 8), new THREE.Vector3(r1[0] + 60, 0, r1[1] + 12)];
     const verts = [];
+    const uvs = [];
     const index = [];
+    let arc = 0;
     pts.forEach((p, i) => {
       const next = pts[Math.min(i + 1, pts.length - 1)];
       const prev = pts[Math.max(i - 1, 0)];
+      if (i > 0) arc += p.distanceTo(prev);
       const n = new THREE.Vector3(-(next.z - prev.z), 0, next.x - prev.x).normalize().multiplyScalar(RIVER_HALF_WIDTH + 0.15);
       verts.push(p.x + n.x, -0.22, p.z + n.z, p.x - n.x, -0.22, p.z - n.z);
+      uvs.push(arc * 0.08, 0, arc * 0.08, 1);
       if (i) index.push(i * 2 - 2, i * 2, i * 2 - 1, i * 2 - 1, i * 2, i * 2 + 1);
     });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(index);
     geo.computeVertexNormals();
-    this.water = new THREE.Mesh(geo, new THREE.MeshPhongMaterial({ color: '#46808f', shininess: 110, specular: '#d8efff', side: THREE.DoubleSide, transparent: true, opacity: 0.93 }));
+    this.waterNormal ??= createWaterNormalMap(256);
+    this.water = new THREE.Mesh(geo, this.makeWaterMaterial(this.lowDetail));
     this.scene.add(this.water);
   }
 
   makeMountains() {
+    this.mountainGroup = new THREE.Group();
     const peaks = [[-45, -75, 26, 17], [-8, -88, 22, 13], [20, -95, 30, 15], [52, -80, 20, 18], [80, -72, 28, 16], [112, -50, 30, 14], [-75, -35, 30, 18]];
     reseed(99);
+    const lowCol = new THREE.Color('#6f8f7c');
+    const midCol = new THREE.Color('#7f948e');
+    const peakCol = new THREE.Color('#9ab0b8');
+    const tmpCol = new THREE.Color();
     for (const [x, z, r, h] of peaks) {
       const geo = new THREE.SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
       const p = geo.attributes.position;
+      const cols = new Float32Array(p.count * 3);
       for (let i = 0; i < p.count; i++) {
+        const py = p.getY(i);
         const n = 0.75 + noise(p.getX(i) * 3 + x, p.getZ(i) * 3 + z) * 0.5;
-        p.setXYZ(i, p.getX(i) * r * n, p.getY(i) * h * 0.72 * n, p.getZ(i) * r * 0.6 * n);
+        p.setXYZ(i, p.getX(i) * r * n, py * h * 0.72 * n, p.getZ(i) * r * 0.6 * n);
+        tmpCol.copy(lowCol).lerp(midCol, smooth(0.1, 0.55, py)).lerp(peakCol, smooth(0.55, 0.95, py));
+        tmpCol.toArray(cols, i * 3);
       }
+      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
       geo.computeVertexNormals();
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: z < -60 ? '#86a5b4' : '#789a9a', fog: false }));
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        normalMap: this.terrainMaps?.normalMap,
+        normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.4,
+        fog: true,
+      }));
       m.position.set(x, -0.5, z);
-      this.scene.add(m);
+      this.mountainGroup.add(m);
     }
+    this.scene.add(this.mountainGroup);
   }
 
   makeVegetation() {
     const spots = { baobab: [], acacia: [], miombo: [], palm: [], tuft: [], rock: [] };
-    reseed(2024);
-    const clear = (x, z, pad) => roadDist(x, z) > ROAD_HALF_WIDTH + pad && riverDist(x, z) > RIVER_HALF_WIDTH + pad * 0.7;
+    const biome = this.layout?.biome || 'valley';
+    const hills = this.layout?.hills || [HILL];
+    reseed(2024 + (this.mapSeed || 0));
+    const clear = (x, z, pad) => roadDist(x, z, this.layout) > ROAD_HALF_WIDTH + pad
+      && riverDist(x, z, this.layout) > RIVER_HALF_WIDTH + pad * 0.7;
     // Height is sampled once: it never changes and heightAt() is the most
     // expensive part of re-placing the vegetation.
-    const add = (kind, x, z, s) => spots[kind].push({ x, z, y: heightAt(x, z) - 0.04, s, r: rnd() * Math.PI * 2, keep: rnd() });
-    for (const [x, z, s] of [[18.5, 8, 1.25], [1, 20, 1.0], [-6, 36, 0.9], [57, 40, 1.1], [62, 6, 1]]) add('baobab', x, z, s);
-    for (const [x, z] of [[24, 13], [23.4, 14.4], [51, 42], [44, 3], [49, 6]]) add('palm', x, z, 1);
+    const add = (kind, x, z, s) => spots[kind].push({ x, z, y: heightAt(x, z, this.layout) - 0.04, s, r: rnd() * Math.PI * 2, keep: rnd() });
+    for (const [x, z, s] of [[18.5, 8, 1.25], [1, 20, 1.0], [-6, 36, 0.9], [57, 40, 1.1], [62, 6, 1]]) {
+      if (clear(x, z, 1.0)) add('baobab', x, z, s);
+    }
+    for (const [x, z] of [[24, 13], [23.4, 14.4], [51, 42], [44, 3], [49, 6]]) {
+      if (clear(x, z, 0.8)) add('palm', x, z, 1);
+    }
+    if (biome === 'delta') {
+      for (const [rx, rz] of this.layout.river) {
+        if (clear(rx - 3.5, rz + 2, 0.6)) add('palm', rx - 3.5, rz + 2, 0.95 + rnd() * 0.2);
+      }
+    }
+    const acaciaRate = biome === 'plains' ? 0.36 : 0.22;
     for (let i = 0, n = Math.round(1800 * this.vegScale); i < n; i++) {
       const x = -45 + rnd() * 145;
       const z = -50 + rnd() * 122;
       if (!clear(x, z, 1.2)) continue;
       const inside = x > 0 && x < MAP_W && z > 0 && z < MAP_H;
-      const hill = Math.hypot(x - HILL.x, z - HILL.z) < HILL.r + 2;
-      if (inside && !hill && rnd() > 0.1) continue;
+      const hill = hills.some((hl) => Math.hypot(x - hl.x, z - hl.z) < hl.r + 2);
+      if (inside && !hill && rnd() > (biome === 'highlands' ? 0.14 : 0.1)) continue;
       if (!inside && noise(x * 0.12, z * 0.12) < 0.45) continue;
-      add(rnd() < 0.22 ? 'acacia' : 'miombo', x, z, 0.55 + rnd() * 0.65);
+      add(rnd() < acaciaRate ? 'acacia' : 'miombo', x, z, 0.55 + rnd() * 0.65);
     }
     for (let i = 0, n = Math.round(5200 * this.vegScale); i < n; i++) {
       const x = -12 + rnd() * 80;
       const z = -12 + rnd() * 66;
       if (clear(x, z, 0.4)) add('tuft', x, z, 0.7 + rnd() * 0.7);
     }
-    for (let i = 0; i < 90; i++) {
-      const a = rnd() * 7;
-      const d = rnd() * HILL.r;
-      add('rock', HILL.x + Math.cos(a) * d, HILL.z + Math.sin(a) * d, 0.6 + rnd() * 1.8);
+    for (const hl of hills) {
+      for (let i = 0; i < Math.round(90 / hills.length); i++) {
+        const a = rnd() * 7;
+        const d = rnd() * hl.r;
+        add('rock', hl.x + Math.cos(a) * d, hl.z + Math.sin(a) * d, 0.6 + rnd() * 1.8);
+      }
     }
     this.vegTiles = new Map();
     this.vegetation = Object.entries(spots).map(([kind, list], i) => {
       // Grass blades are open cones and stay two-sided; trunks and canopies
       // are closed, so they cull their back faces.
-      const material = kind === 'tuft' ? MATERIAL.clone() : SOLID;
+      const material = kind === 'tuft' ? FOLIAGE_TWO : FOLIAGE;
       const mesh = new THREE.InstancedMesh(treeGeometry(kind, 50 + i, this.treeRound), material, list.length);
       mesh.castShadow = kind !== 'tuft' && this.treeShadows;
       mesh.receiveShadow = true;
@@ -728,10 +958,15 @@ export class World {
 
   makeBridge() {
     const tiles = [];
-    for (let z = 0; z < MAP_H; z++) for (let x = 0; x < MAP_W; x++) if (terrainAt(x, z) === T.BRIDGE) tiles.push([x + 0.5, z + 0.5]);
+    const biome = this.layout?.biome || 'valley';
+    for (let z = 0; z < MAP_H; z++) {
+      for (let x = 0; x < MAP_W; x++) {
+        if (terrainAtMap(biome, x, z, this.mapSeed) === T.BRIDGE) tiles.push([x + 0.5, z + 0.5]);
+      }
+    }
     const k = new Kit();
     for (const [x, z] of tiles) k.box(x, -0.06, z, 1.08, 0.12, 1.08, '#8a6645');
-    const line = ROADS[1];
+    const line = (this.layout?.roads || ROADS)[1];
     for (let i = 0; i < line.length - 1; i++) {
       const [ax, az] = line[i];
       const [bx, bz] = line[i + 1];
@@ -741,14 +976,15 @@ export class World {
       for (let t = 0; t < len; t += 0.6) {
         const x = ax + ((bx - ax) * t) / len;
         const z = az + ((bz - az) * t) / len;
-        if (riverDist(x, z) > RIVER_HALF_WIDTH + 0.5) continue;
+        if (riverDist(x, z, this.layout) > RIVER_HALF_WIDTH + 0.5) continue;
         for (const s of [-1, 1]) {
           k.cyl(x + nx * s, -0.7, z + nz * s, 0.05, 0.06, 1.2, '#6e4a2c', 6);
           k.rod([x + nx * s, 0.42, z + nz * s], [x + nx * s + (bx - ax) / len * 0.6, 0.42, z + nz * s + (bz - az) / len * 0.6], 0.035, '#6e4a2c');
         }
       }
     }
-    this.scene.add(k.mesh());
+    this.bridgeRoadMesh = k.mesh();
+    this.scene.add(this.bridgeRoadMesh);
   }
 
   makeRain() {
@@ -874,11 +1110,11 @@ export class World {
     const armGeo = new THREE.BoxGeometry(0.45, 0.05, 0.06);
     const capGeo = new THREE.BoxGeometry(0.32, 0.04, 0.24);
     const bulbGeo = new THREE.SphereGeometry(0.09, 6, 5);
-    const poleMat = new THREE.MeshLambertMaterial({ color: '#454a50' });
-    const panelMat = new THREE.MeshBasicMaterial({ color: '#243a56' });
-    this.lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffe4a8' });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#454a50', roughness: 0.36, metalness: 0.74 });
+    const panelMat = new THREE.MeshStandardMaterial({ color: '#1c3566', roughness: 0.14, metalness: 0.28 });
+    this.lampBulbMat = new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffcf70', emissiveIntensity: 0, roughness: 0.25 });
     const map = this.smokeMap;
-    for (const line of ROADS) {
+    for (const line of this.layout?.roads || ROADS) {
       let side = 1;
       for (let i = 0; i < line.length - 1; i++) {
         const [ax, az] = line[i];
@@ -890,10 +1126,10 @@ export class World {
           const x = ax + ((bx - ax) * t) / len;
           const z = az + ((bz - az) * t) / len;
           if (x < 1 || x > MAP_W - 1 || z < 1 || z > MAP_H - 1) continue;
-          if (riverDist(x, z) < RIVER_HALF_WIDTH + 1.4) continue;
+          if (riverDist(x, z, this.layout) < RIVER_HALF_WIDTH + 1.4) continue;
           const lx = x + nx * 1.45 * side;
           const lz = z + nz * 1.45 * side;
-          const y = heightAt(lx, lz);
+          const y = heightAt(lx, lz, this.layout);
           const g = new THREE.Group();
           g.position.set(lx, y, lz);
           g.rotation.y = Math.atan2(-(bx - ax), bz - az) + (side > 0 ? Math.PI : 0);
@@ -929,10 +1165,10 @@ export class World {
     this.signGroup = new THREE.Group();
     const x = 23.2;
     const z = 28.4;
-    const y = heightAt(x, z);
+    const y = heightAt(x, z, this.layout);
     this.signGroup.position.set(x, y, z);
     this.signGroup.rotation.y = 0.4;
-    const postMat = new THREE.MeshLambertMaterial({ color: '#6b4a30' });
+    const postMat = new THREE.MeshStandardMaterial({ color: '#6b4a30', roughness: 0.85, metalness: 0.04 });
     const postGeo = new THREE.CylinderGeometry(0.06, 0.075, 1.35, 6);
     for (const px of [-0.95, 0.95]) {
       const p = new THREE.Mesh(postGeo, postMat);
@@ -940,7 +1176,7 @@ export class World {
       this.signGroup.add(p);
     }
     const boardGeo = new THREE.BoxGeometry(2.35, 0.85, 0.08);
-    const board = new THREE.Mesh(boardGeo, new THREE.MeshLambertMaterial({ color: '#4f3522' }));
+    const board = new THREE.Mesh(boardGeo, new THREE.MeshStandardMaterial({ color: '#4f3522', roughness: 0.82, metalness: 0.04 }));
     board.position.set(0, 1.25, 0);
     this.signGroup.add(board);
 
@@ -949,7 +1185,7 @@ export class World {
     this.signCanvas.height = 192;
     this.signTex = new THREE.CanvasTexture(this.signCanvas);
     this.signTex.colorSpace = THREE.SRGBColorSpace;
-    const faceMat = new THREE.MeshBasicMaterial({ map: this.signTex });
+    const faceMat = new THREE.MeshStandardMaterial({ map: this.signTex, roughness: 0.65, metalness: 0.04 });
     const faceGeo = new THREE.PlaneGeometry(2.22, 0.74);
     const front = new THREE.Mesh(faceGeo, faceMat);
     front.position.set(0, 1.25, 0.045);
@@ -999,15 +1235,16 @@ export class World {
   }
 
   syncBunting(state) {
-    const festival = state.month === 3 || state.month === 6;
+    const activeFest = state.festivalYear === state.year && state.festivalMonth === state.month;
+    const festival = state.month === 3 || state.month === 6 || activeFest || (state.matchActive || 0) > 0;
     if (!festival) {
       this.buntingGroup.visible = false;
       this.buntingKey = '';
       return;
     }
     const spots = state.buildings.filter((b) => b.progress >= 1
-      && (b.type === 'market' || b.type === 'stalls' || b.type === 'plaza' || b.type === 'hall'));
-    const key = `${state.month}|${spots.map((b) => `${b.id}:${b.x}:${b.z}:${b.rot || 0}`).join(',')}`;
+      && (b.type === 'market' || b.type === 'stalls' || b.type === 'plaza' || b.type === 'hall' || b.type === 'pitch' || b.type === 'arch' || b.type === 'gazebo'));
+    const key = `${state.month}|${activeFest ? 1 : 0}|${state.matchActive || 0}|${spots.map((b) => `${b.id}:${b.x}:${b.z}:${b.rot || 0}`).join(',')}`;
     if (key === this.buntingKey) return;
     this.buntingKey = key;
     this.buntingGroup.clear();
@@ -1017,7 +1254,7 @@ export class World {
       if (!fp) continue;
       const cx = b.x + fp.w / 2;
       const cz = b.z + fp.h / 2;
-      const baseY = heightAt(cx, cz) + 2.55;
+      const baseY = heightAt(cx, cz, this.layout) + 2.55;
       const span = Math.max(2.6, fp.w * 0.85);
       const flags = 7;
       for (let i = 0; i < flags; i++) {
@@ -1031,22 +1268,74 @@ export class World {
     }
   }
 
-  // Handcrafted wooden dugout canoes drifting gently along the river polyline.
-  makeCanoes() {
-    this.canoes = [];
+  // 3D Football for live matches & evening festival bonfire props.
+  makeMatchProps() {
+    const ballGeo = new THREE.SphereGeometry(0.17, 10, 8);
+    const ballMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.42, metalness: 0.05 });
+    this.ball = new THREE.Mesh(ballGeo, ballMat);
+    this.ball.castShadow = true;
+    this.ball.visible = false;
+    this.scene.add(this.ball);
+
+    this.bonfireGroup = new THREE.Group();
+    const stoneMat = new THREE.MeshStandardMaterial({ color: '#7a7066', roughness: 0.9 });
+    const stoneGeo = new THREE.DodecahedronGeometry(0.14, 0);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const s = new THREE.Mesh(stoneGeo, stoneMat);
+      s.position.set(Math.cos(a) * 0.48, 0.08, Math.sin(a) * 0.48);
+      this.bonfireGroup.add(s);
+    }
+    const logGeo = new THREE.CylinderGeometry(0.06, 0.07, 0.72, 6);
+    const logMat = new THREE.MeshStandardMaterial({ color: '#4d321d', roughness: 0.9 });
+    for (let i = 0; i < 4; i++) {
+      const l = new THREE.Mesh(logGeo, logMat);
+      l.rotation.z = Math.PI / 2 - 0.35;
+      l.rotation.y = (i / 4) * Math.PI * 2;
+      l.position.y = 0.16;
+      this.bonfireGroup.add(l);
+    }
+    const flameGeo = new THREE.ConeGeometry(0.24, 0.65, 6);
+    const flameMatA = new THREE.MeshBasicMaterial({ color: '#ff7b1c', transparent: true, opacity: 0.92 });
+    const flameMatB = new THREE.MeshBasicMaterial({ color: '#ffd94a', transparent: true, opacity: 0.95 });
+    const flameA = new THREE.Mesh(flameGeo, flameMatA);
+    flameA.position.y = 0.42;
+    const flameB = new THREE.Mesh(flameGeo, flameMatB);
+    flameB.position.set(0.05, 0.46, -0.04);
+    flameB.scale.set(0.65, 0.85, 0.65);
+    this.bonfireFlames = [flameA, flameB];
+    this.bonfireGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.smokeMap, color: '#ffa94d', transparent: true, opacity: 0.45, depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    this.bonfireGlow.position.y = 0.6;
+    this.bonfireGlow.scale.setScalar(3.6);
+    this.bonfireGroup.add(flameA, flameB, this.bonfireGlow);
+    this.bonfireGroup.visible = false;
+    this.scene.add(this.bonfireGroup);
+  }
+
+  rebuildCanoePts() {
+    const river = this.layout?.river || RIVER;
     this.canoePts = [];
     let total = 0;
-    for (let i = 0; i < RIVER.length - 1; i++) {
-      const [ax, az] = RIVER[i];
-      const [bx, bz] = RIVER[i + 1];
+    for (let i = 0; i < river.length - 1; i++) {
+      const [ax, az] = river[i];
+      const [bx, bz] = river[i + 1];
       const len = Math.hypot(bx - ax, bz - az);
       this.canoePts.push({ ax, az, bx, bz, len, start: total });
       total += len;
     }
-    this.canoeLen = total;
-    const hullMat = new THREE.MeshLambertMaterial({ color: '#5c3c24' });
-    const rimMat = new THREE.MeshLambertMaterial({ color: '#8a623c' });
-    const personMat = new THREE.MeshLambertMaterial({ color: '#2b4a68' });
+    this.canoeLen = Math.max(1, total);
+  }
+
+  // Handcrafted wooden dugout canoes drifting gently along the river polyline.
+  makeCanoes() {
+    this.canoes = [];
+    this.rebuildCanoePts();
+    const hullMat = new THREE.MeshStandardMaterial({ color: '#5c3c24', roughness: 0.82, metalness: 0.05 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#8a623c', roughness: 0.78, metalness: 0.05 });
+    const personMat = new THREE.MeshStandardMaterial({ color: '#2b4a68', roughness: 0.75, metalness: 0.04 });
     const wakeMat = new THREE.MeshBasicMaterial({ color: '#e6f5ff', transparent: true, opacity: 0.34, depthWrite: false });
     const hullGeo = new THREE.CylinderGeometry(0.16, 0.14, 1.45, 7);
     hullGeo.rotateZ(Math.PI / 2);
@@ -1132,6 +1421,32 @@ export class World {
     }
   }
 
+  rebuildFireflySpots() {
+    if (!this.fireflies) return;
+    const count = 42;
+    const attr = this.fireflies.geometry.attributes.position;
+    const arr = attr.array;
+    this.fireflyMeta = [];
+    for (let i = 0; i < count; i++) {
+      let x, z;
+      if (i < 24) {
+        const s = this.sampleRiver(0.14 + (i / 24) * 0.72);
+        const side = i % 2 ? 1 : -1;
+        x = s.x - s.tz * side * (2.2 + (i % 3) * 1.1);
+        z = s.z + s.tx * side * (2.2 + (i % 3) * 1.1);
+      } else {
+        x = 6 + ((i * 7.3) % 34);
+        z = 16 + ((i * 5.9) % 24);
+      }
+      const y = heightAt(x, z, this.layout) + 0.55 + (i % 4) * 0.28;
+      arr[i * 3] = x;
+      arr[i * 3 + 1] = y;
+      arr[i * 3 + 2] = z;
+      this.fireflyMeta.push({ baseX: x, baseY: y, baseZ: z, phase: i * 1.37, speed: 0.7 + (i % 5) * 0.18 });
+    }
+    attr.needsUpdate = true;
+  }
+
   // Glowing golden-green fireflies drifting near riverbanks and fields at dusk/night.
   makeFireflies() {
     const count = 42;
@@ -1148,7 +1463,7 @@ export class World {
         x = 6 + ((i * 7.3) % 34);
         z = 16 + ((i * 5.9) % 24);
       }
-      const y = heightAt(x, z) + 0.55 + (i % 4) * 0.28;
+      const y = heightAt(x, z, this.layout) + 0.55 + (i % 4) * 0.28;
       positions[i * 3] = x;
       positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = z;
@@ -1228,9 +1543,48 @@ export class World {
     this.scene.add(this.moon);
   }
 
+  // Glowing charcoal roasting-maize mbaula braziers lit near markets & plazas at dusk/night.
+  makeBraziers() {
+    this.braziers = [];
+    const potGeo = new THREE.CylinderGeometry(0.14, 0.1, 0.2, 8);
+    const coalGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.04, 8);
+    const cobGeo = new THREE.CylinderGeometry(0.025, 0.03, 0.11, 6);
+    cobGeo.rotateZ(Math.PI / 2);
+    const potMat = new THREE.MeshStandardMaterial({ color: '#3b3f44', roughness: 0.78, metalness: 0.45 });
+    const cobMat = new THREE.MeshStandardMaterial({ color: '#f2c13a', roughness: 0.55, metalness: 0.05 });
+    for (let i = 0; i < 6; i++) {
+      const g = new THREE.Group();
+      const pot = new THREE.Mesh(potGeo, potMat);
+      pot.position.y = 0.1;
+      const coalMat = new THREE.MeshBasicMaterial({ color: '#ff6d1f' });
+      const coal = new THREE.Mesh(coalGeo, coalMat);
+      coal.position.y = 0.2;
+      const cob1 = new THREE.Mesh(cobGeo, cobMat);
+      cob1.position.set(-0.03, 0.24, 0.03);
+      cob1.rotation.y = 0.35;
+      const cob2 = new THREE.Mesh(cobGeo, cobMat);
+      cob2.position.set(0.04, 0.24, -0.04);
+      cob2.rotation.y = -0.4;
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.lanterns[0]?.material.map || null,
+        color: '#ff8a2a',
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }));
+      glow.position.y = 0.35;
+      glow.scale.setScalar(1.9);
+      g.add(pot, coal, cob1, cob2, glow);
+      g.visible = false;
+      this.scene.add(g);
+      this.braziers.push({ group: g, coal, glow });
+    }
+  }
+
   burst(x, z, color = '#f0dfc0') {
     let spawned = 0;
-    const baseY = heightAt(x, z) + 0.35;
+    const baseY = heightAt(x, z, this.layout) + 0.35;
     for (const p of this.bursts) {
       if (p.age < p.life) continue;
       const a = (spawned / 6) * Math.PI * 2 + Math.random() * 0.5;
@@ -1278,7 +1632,7 @@ export class World {
     slot.h = h;
     const cx = x + w / 2;
     const cz = z + h / 2;
-    const y = heightAt(cx, cz);
+    const y = heightAt(cx, cz, this.layout);
     slot.ring.position.set(cx, y + 0.14, cz);
     slot.ring.scale.setScalar(Math.max(w, h) * 0.45);
     slot.ring.material.color.set(color);
@@ -1444,6 +1798,7 @@ export class World {
   // the following frames, so the village fills in instead of hanging.
   // Returns true while there is still work pending.
   sync(state, { budget = 12 } = {}) {
+    if (state.biome || state.mapSeed) this.setGeography(state.biome || 'valley', state.mapSeed || 0);
     const started = performance.now();
     const spent = () => performance.now() - started;
     const rainy = isRainy(state.month);
@@ -1462,7 +1817,7 @@ export class World {
       this.pinGroup.clear();
       for (const p of state.pins || []) {
         const cone = new THREE.Mesh(this.pinGeo, this.pinMats[p.kind] || this.pinMats.repair);
-        cone.position.set(p.x, heightAt(p.x, p.z) + 1.0, p.z);
+        cone.position.set(p.x, heightAt(p.x, p.z, this.layout) + 1.0, p.z);
         this.pinGroup.add(cone);
       }
     }
@@ -1472,12 +1827,16 @@ export class World {
     let pending = 0;
     this.chimneys = [];
     this.lanternSpots = [];
+    this.brazierSpots = [];
+    const homesteadKey = `${(state.orchard || []).map((t) => t.kind).join(',')}|${(state.pets || []).join(',')}`;
     for (const b of state.buildings) {
       seen.add(b.id);
       const fp = footprint(b.type, b.rot);
       // Construction progress only matters at quarter steps: rebuilding on every
       // tick of the bar would re-merge the chunk over and over.
-      const key = `${b.type}:${b.rot || 0}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}`;
+      const extra = b.type === 'homestead' ? `:${homesteadKey}` : '';
+      const key = `${b.type}:${b.x},${b.z}:${b.rot || 0}:${b.broken}:${b.progress >= 1 ? 1 : Math.floor(b.progress * 4) / 8}${extra}`;
+      const prevEntry = this.batch.buildings.get(b.id);
       const known = this.batch.has(b.id, key, b);
       if (!known && spent() > budget) {
         // Out of time for this frame: the model follows on the next one.
@@ -1485,9 +1844,10 @@ export class World {
         continue;
       }
       if (!known) {
-        const group = createModel(b);
+        const group = createModel(b, state);
         this.batch.set(b.id, key, b, group, b.x + fp.w / 2, b.z + fp.h / 2);
-        if (b.progress >= 1) added.push(b);
+        if (b.progress >= 1 || prevEntry) added.push(b);
+        if (prevEntry && (prevEntry.x !== b.x || prevEntry.z !== b.z)) removed += 1;
       }
       if (b.type === 'field' && spent() <= budget) this.syncCrop(b);
       if (b.progress >= 1) {
@@ -1496,11 +1856,21 @@ export class World {
         const at = (x, y, z) => this.chimneys.push([cx + x, y, cz + z]);
         if (b.type === 'kiln' && !rainy) { at(-1.0, 2.0, -0.5); at(0.1, 2.0, -0.5); }
         if (b.type === 'hut' && b.id % 2) at(0.75, 0.25, 1.08);
+        if (b.type === 'homestead') at(-0.88, 0.25, 0.72);
         if (b.type === 'factory') at(2.4, 3.5, -1.9);
+        if (this.brazierSpots.length < 6
+          && (b.type === 'stalls' || b.type === 'market' || b.type === 'plaza' || b.type === 'gazebo' || b.type === 'homestead' || b.type === 'pier')) {
+          const bx = cx + fp.w * 0.42;
+          const bz = cz + fp.h * 0.42;
+          this.brazierSpots.push([bx, heightAt(bx, bz, this.layout), bz]);
+        }
         if (this.lanternSpots.length < this.lanterns.length
           && (b.type === 'stalls' || b.type === 'market' || b.type === 'hall' || b.type === 'chigayo'
-            || b.type === 'clinic' || b.type === 'plaza' || b.type === 'garden' || (b.type === 'brickhouse' && b.id % 2))) {
-          this.lanternSpots.push([cx, heightAt(cx, cz) + 1.1, cz, b.type === 'market' || b.type === 'hall' || b.type === 'plaza' ? 4.6 : 3.2]);
+            || b.type === 'clinic' || b.type === 'plaza' || b.type === 'garden' || b.type === 'homestead'
+            || b.type === 'arch' || b.type === 'flowerwalk' || b.type === 'gazebo' || b.type === 'baobabseat'
+            || b.type === 'pier' || (b.type === 'brickhouse' && b.id % 2))) {
+          this.lanternSpots.push([cx, heightAt(cx, cz, this.layout) + 1.1, cz,
+            b.type === 'market' || b.type === 'hall' || b.type === 'plaza' || b.type === 'gazebo' || b.type === 'homestead' ? 4.6 : 3.2]);
         }
       }
     }
@@ -1520,22 +1890,25 @@ export class World {
     }
     // A couple of chunk merges are a comfortable frame; a fresh load has one
     // per chunk, so a big village spreads over a handful of frames.
+    const hadDirtyChunks = this.batch.dirty.size > 0;
     const merging = this.batch.flush(changed ? 4 : 2);
+    if (hadDirtyChunks || changed || added.length || merging) this.shadowDirty = true;
     const busy = pending > 0 || merging;
     if (!busy) {
       // Layout bookkeeping and the full vegetation pass only make sense once
       // every building is actually in the scene.
       const forest = Math.round(state.forest / 4);
-      const layout = `${state.buildings.map((b) => b.id).join()}|${forest}`;
+      const layout = `${state.buildings.map((b) => `${b.id}@${b.x},${b.z},${b.rot || 0}`).join()}|${forest}`;
       if (layout !== this.layoutKey) {
         this.layoutKey = layout;
-        // A woodland that regrows, or plants freed by a demolition, needs the
+        // A woodland that regrows, or plants freed by a demolition/move, needs the
         // whole pass; a single new building only covers its own footprint.
         const full = this.needFullVegetation || removed || forest !== this.forestKey;
         this.forestKey = forest;
         this.needFullVegetation = false;
         if (full) this.placeVegetation(state);
         else for (const b of added) this.coverFootprint(b);
+        this.shadowDirty = true;
       }
     }
     if (this.lens) this.syncLens(state);
@@ -1563,7 +1936,12 @@ export class World {
     const stage = b.planted && b.progress >= 1 ? Math.round(b.growth * 10) / 10 : 0;
     const key = `${b.crop}:${stage}`;
     let mesh = this.crops.get(b.id);
-    if (mesh && mesh.userData.key === key) return;
+    if (mesh && mesh.userData.key === key) {
+      const fp = footprint(b.type, b.rot);
+      mesh.position.set(b.x + fp.w / 2, 0, b.z + fp.h / 2);
+      mesh.rotation.y = ((b.rot || 0) & 3) * (Math.PI / 2);
+      return;
+    }
     if (mesh) {
       this.scene.remove(mesh);
       mesh.geometry.dispose();
@@ -1572,7 +1950,7 @@ export class World {
       mesh = null;
     }
     if (!stage) return;
-    mesh = cropMesh(b.crop, def, SOLID, this.cropDensity);
+    mesh = cropMesh(b.crop, def, FOLIAGE_TWO, this.cropDensity);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const axis = new THREE.Vector3(0, 1, 0);
@@ -1652,7 +2030,7 @@ export class World {
     });
   }
 
-  animate(dt, time, state, hour = 11, followTarget = null) {
+  animate(dt, time, state, hour = 11, followTarget = null, matchState = null, speed = 1) {
     const rainy = isRainy(state.month);
     // Downpours come and go during the rainy season.
     const pouring = rainy && Math.sin(time * 0.11) + Math.sin(time * 0.047) > 0.55;
@@ -1663,8 +2041,10 @@ export class World {
       if (this.rain.position.y < -6) this.rain.position.y = 0;
     }
 
-    // Living dawn → midday → golden-hour → serene twilight lighting cycle.
-    const h = ((hour % 24) + 24) % 24;
+    // Living dawn → midday → golden-hour → serene twilight lighting cycle (with manual sky override).
+    const SKY_HOURS = { dawn: 6.1, noon: 12.2, sunset: 17.85, night: 22.0 };
+    const effectiveHour = this.skyMode && SKY_HOURS[this.skyMode] !== undefined ? SKY_HOURS[this.skyMode] : hour;
+    const h = ((effectiveHour % 24) + 24) % 24;
     const isNight = h >= 19.5 || h < 4.8;
     const isDawn = h >= 4.8 && h < 7.8;
     const isDusk = h >= 16.5 && h < 19.5;
@@ -1691,15 +2071,17 @@ export class World {
     }
     this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
     const flash = this.lightningFlash * 1.65;
-    const targetSun = (pouring ? 1.25 : 2.5) * (1 - nightWeight * 0.55) + flash;
+    const targetSun = (pouring ? 1.25 : 2.45) * (1 - nightWeight * 0.55) + flash;
     this.sun.intensity += (targetSun - this.sun.intensity) * (flash > 0.05 ? 0.55 : k);
-    this.hemi.intensity += ((1.9 - nightWeight * 0.65) - this.hemi.intensity) * k;
+    const hemiBase = this.scene.environment ? 1.55 : 1.78;
+    this.hemi.intensity += ((hemiBase - nightWeight * 0.65) - this.hemi.intensity) * k;
+    if (this.scene.environment) this.scene.environmentIntensity = 0.48 * (1 - nightWeight * 0.65);
 
     // Cached colours: allocating one per frame was pure GC churn.
     this.skyColor ??= new THREE.Color();
     this.skyNight ??= new THREE.Color('#4a5f78');
     this.skyWarm ??= new THREE.Color('#e8be96');
-    this.sunDay ??= new THREE.Color('#ffe6bd');
+    this.sunDay ??= new THREE.Color('#ffe8c4');
     this.sunWarm ??= new THREE.Color('#ffaa66');
     this.sunNight ??= new THREE.Color('#9ab8de');
 
@@ -1715,14 +2097,16 @@ export class World {
     if (nightWeight > 0.01) this.sunTargetColor.lerp(this.sunNight, nightWeight * 0.8);
     this.sun.color.lerp(this.sunTargetColor, k);
 
-    // Subtle river shimmer and gentle tide breathing.
+    // Subtle river shimmer, flowing normal ripples and gentle tide breathing.
     if (this.waterRainy !== rainy) {
       this.waterRainy = rainy;
-      this.water.material.color.set(rainy ? '#5f8c92' : '#4a8ea6');
+      this.water.material.color.set(rainy ? '#3b6d75' : '#2e6f82');
+      this.water.material.roughness = rainy ? 0.22 : 0.14;
     }
     this.water.position.y = (rainy ? 0.07 : -0.05) + Math.sin(time * 0.9) * 0.014;
-    if (this.water.material.shininess !== undefined) {
-      this.water.material.shininess = (rainy ? 85 : 115) + Math.sin(time * 1.6) * 18;
+    if (this.waterNormal) {
+      this.waterNormal.offset.x = (this.waterNormal.offset.x + dt * (rainy ? 0.09 : 0.055)) % 1;
+      this.waterNormal.offset.y = (this.waterNormal.offset.y + dt * 0.018) % 1;
     }
 
     // Gentle wind sway across planted crop meshes.
@@ -1744,12 +2128,28 @@ export class World {
       s.material.opacity = glow * 0.24;
     }
 
+    // Night Market charcoal braziers glow warm orange around markets, plazas & homestead at dusk/night.
+    if (this.braziers) {
+      const fireOn = glow > 0.14 && !pouring;
+      for (let i = 0; i < this.braziers.length; i++) {
+        const b = this.braziers[i];
+        const spot = this.brazierSpots?.[i];
+        if (!fireOn || !spot) { b.group.visible = false; continue; }
+        b.group.visible = true;
+        b.group.position.set(spot[0], spot[1], spot[2]);
+        const flicker = 0.85 + Math.sin(time * 10 + i * 2.3) * 0.15;
+        b.glow.scale.setScalar(1.8 * flicker);
+        b.glow.material.opacity = glow * 0.36 * flicker;
+      }
+    }
+
     // Paved-road solar streetlamps illuminate automatically at dusk and night.
     if (this.lampGroup) {
       this.lampGroup.visible = Boolean(state.paved);
       if (state.paved) {
         const on = glow > 0.05;
         this.lampBulbMat.color.set(on ? '#ffe29e' : '#9aa4ad');
+        this.lampBulbMat.emissiveIntensity = on ? glow * 2.2 : 0;
         for (let i = 0; i < this.lampHalos.length; i++) {
           const halo = this.lampHalos[i];
           halo.visible = on;
@@ -1758,7 +2158,7 @@ export class World {
       }
     }
 
-    // Festive bunting gently sways in the breeze during April & July celebrations.
+    // Festive bunting gently sways in the breeze during celebrations & matches.
     if (this.buntingGroup) {
       this.syncBunting(state);
       if (this.buntingGroup.visible) {
@@ -1767,13 +2167,48 @@ export class World {
         });
       }
     }
+    // Live 3D football match ball bounce & harvest/festival bonfire glow.
+    if (this.ball) {
+      const mActive = Boolean(matchState?.active);
+      this.ball.visible = mActive && !pouring;
+      if (this.ball.visible) {
+        const by = heightAt(matchState.bx, matchState.bz, this.layout) + 0.17 + Math.abs(Math.sin(time * 7.5)) * 0.24;
+        this.ball.position.set(matchState.bx, by, matchState.bz);
+        this.ball.rotation.x += dt * 7;
+        this.ball.rotation.z += dt * 5;
+      }
+    }
+    if (this.bonfireGroup) {
+      const activeFest = state.festivalYear === state.year && state.festivalMonth === state.month;
+      const festival = state.month === 3 || state.month === 6 || activeFest || (state.matchActive || 0) > 0;
+      const fireSpot = festival && !pouring
+        ? state.buildings.find((b) => b.progress >= 1 && (b.type === 'plaza' || b.type === 'market' || b.type === 'hall' || b.type === 'gazebo'))
+        : null;
+      this.bonfireGroup.visible = Boolean(fireSpot) && (nightWeight > 0.08 || warmWeight > 0.15 || activeFest || (state.matchActive || 0) > 0);
+      if (this.bonfireGroup.visible && fireSpot) {
+        const fp = footprint(fireSpot.type, fireSpot.rot);
+        const fx = fireSpot.x + fp.w + 0.6;
+        const fz = fireSpot.z + fp.h * 0.5;
+        this.bonfireGroup.position.set(fx, heightAt(fx, fz, this.layout), fz);
+        this.bonfireFlames.forEach((f, idx) => {
+          f.scale.y = (idx ? 0.85 : 1) * (0.9 + Math.sin(time * 11 + idx * 2.1) * 0.22);
+          f.rotation.z = Math.sin(time * 8 + idx) * 0.1;
+        });
+        this.bonfireGlow.material.opacity = 0.28 + Math.sin(time * 9) * 0.1 + nightWeight * 0.22;
+      }
+    }
     if (state.name && state.name !== this.signName) this.setVillageName(state.name);
 
-    // Drifting sky clouds shift tint with weather and time of day.
+    // Drifting sky clouds shift tint with weather and time of day (thinned on low/mobile tiers).
     if (this.clouds) {
       this.cloudMat.opacity = pouring ? 0.55 : rainy ? 0.46 : 0.34;
       this.cloudMat.color.set(pouring ? '#7d8a96' : nightWeight > 0.5 ? '#6d829c' : warmWeight > 0.35 ? '#f5d5ba' : '#ffffff');
-      for (const c of this.clouds) {
+      const cloudLimit = this.lowDetail ? 5 : this.clouds.length;
+      for (let i = 0; i < this.clouds.length; i++) {
+        const c = this.clouds[i];
+        const show = i < cloudLimit;
+        c.group.visible = show;
+        if (!show) continue;
         c.group.position.x += c.speed * (pouring ? 2.1 : 1) * dt;
         if (c.group.position.x > 105) c.group.position.x = -45;
       }
@@ -1820,7 +2255,7 @@ export class World {
       }
     }
 
-    // Glowing fireflies drifting above riverbanks and fields at dusk and night.
+    // Glowing fireflies drifting above riverbanks and fields at dusk and night (buffer updated at ~15Hz).
     if (this.fireflies) {
       const ffGlow = Math.max(0, Math.min(1, (nightWeight - 0.15) * 1.4, 1 - (pouring ? 0.85 : 0)));
       const duskBoost = warmWeight > 0.3 ? (warmWeight - 0.3) * 0.8 : 0;
@@ -1828,16 +2263,20 @@ export class World {
       this.fireflies.visible = level > 0.04;
       if (this.fireflies.visible) {
         this.fireflyMat.opacity = level * (0.68 + Math.sin(time * 2.6) * 0.18);
-        const attr = this.fireflies.geometry.attributes.position;
-        const arr = attr.array;
-        for (let i = 0; i < this.fireflyMeta.length; i++) {
-          const m = this.fireflyMeta[i];
-          const p = time * m.speed + m.phase;
-          arr[i * 3] = m.baseX + Math.sin(p * 0.9) * 0.65;
-          arr[i * 3 + 1] = m.baseY + Math.sin(p * 1.4) * 0.32;
-          arr[i * 3 + 2] = m.baseZ + Math.cos(p * 0.75) * 0.65;
+        this.fireflyClock += dt;
+        if (this.fireflyClock >= (this.lowDetail ? 0.08 : 0.033)) {
+          this.fireflyClock = 0;
+          const attr = this.fireflies.geometry.attributes.position;
+          const arr = attr.array;
+          for (let i = 0; i < this.fireflyMeta.length; i++) {
+            const m = this.fireflyMeta[i];
+            const p = time * m.speed + m.phase;
+            arr[i * 3] = m.baseX + Math.sin(p * 0.9) * 0.65;
+            arr[i * 3 + 1] = m.baseY + Math.sin(p * 1.4) * 0.32;
+            arr[i * 3 + 2] = m.baseZ + Math.cos(p * 0.75) * 0.65;
+          }
+          attr.needsUpdate = true;
         }
-        attr.needsUpdate = true;
       }
     }
 
@@ -1864,10 +2303,13 @@ export class World {
 
     // Subtle dry-season dust drifting across dirt roads.
     if (this.dust) {
-      const dusty = !rainy && !pouring && nightWeight < 0.7;
-      for (const d of this.dust) {
-        d.sprite.visible = dusty;
-        if (!dusty) continue;
+      const dusty = !rainy && !pouring && nightWeight < 0.7 && this.vegTier >= 0.35;
+      const dustLimit = this.lowDetail ? 6 : this.dust.length;
+      for (let i = 0; i < this.dust.length; i++) {
+        const d = this.dust[i];
+        const show = dusty && i < dustLimit;
+        d.sprite.visible = show;
+        if (!show) continue;
         const p = (time * d.speed + d.phase) % 6.283;
         d.sprite.position.x = d.baseX + Math.sin(p) * 1.4;
         d.sprite.position.z = d.baseZ + Math.cos(p * 0.7) * 0.8;
@@ -1906,21 +2348,30 @@ export class World {
       p.ring.material.opacity = (1 - f) * 0.85;
       const spring = 1 + Math.sin(f * Math.PI * 2) * (1 - f) * 0.18;
       p.shell.scale.set(p.w * spring, 0.4 + easeOut * 1.45, p.h * spring);
-      p.shell.position.y = heightAt(p.shell.position.x, p.shell.position.z) + p.shell.scale.y * 0.5;
+      p.shell.position.y = heightAt(p.shell.position.x, p.shell.position.z, this.layout) + p.shell.scale.y * 0.5;
       p.shell.material.opacity = (1 - f) * 0.24;
     }
 
-    this.smoke.forEach((p, i) => {
-      const src = this.chimneys[i % Math.max(1, this.chimneys.length)];
-      p.sprite.visible = i < this.smokeCap && Boolean(src);
-      if (!p.sprite.visible) return;
-      p.t = (p.t + dt * 0.22) % 1;
-      const low = src[1] < 1;
-      const rise = low ? 1.1 : 2.4;
-      p.sprite.position.set(src[0] + p.t * p.t * 1.4 + Math.sin(i + time) * 0.08, src[1] + p.t * rise, src[2]);
-      p.sprite.scale.setScalar((low ? 0.18 : 0.35) + p.t * (low ? 0.6 : 1.4));
-      p.sprite.material.opacity = (1 - p.t) * 0.55;
-    });
+    if (this.smokeCap <= 0) {
+      if (!this.smokeHidden) {
+        this.smokeHidden = true;
+        for (const p of this.smoke) p.sprite.visible = false;
+      }
+    } else {
+      this.smokeHidden = false;
+      for (let i = 0; i < this.smoke.length; i++) {
+        const p = this.smoke[i];
+        const src = this.chimneys[i % Math.max(1, this.chimneys.length)];
+        p.sprite.visible = i < this.smokeCap && Boolean(src);
+        if (!p.sprite.visible) continue;
+        p.t = (p.t + dt * 0.22) % 1;
+        const low = src[1] < 1;
+        const rise = low ? 1.1 : 2.4;
+        p.sprite.position.set(src[0] + p.t * p.t * 1.4 + Math.sin(i + time) * 0.08, src[1] + p.t * rise, src[2]);
+        p.sprite.scale.setScalar((low ? 0.18 : 0.35) + p.t * (low ? 0.6 : 1.4));
+        p.sprite.material.opacity = (1 - p.t) * 0.55;
+      }
+    }
 
     // Smooth camera focus & rotation damping.
     const camK = 1 - Math.exp(-dt * 7.5);
@@ -1942,7 +2393,7 @@ export class World {
       const desiredTz = Math.max(2, Math.min(MAP_H - 2, followTarget.z + followTarget.fz * 1.4));
       const desiredCx = desiredTx - followTarget.fx * dist;
       const desiredCz = desiredTz - followTarget.fz * dist;
-      const desiredCy = Math.max(3.6, heightAt(desiredCx, desiredCz) + 4.4);
+      const desiredCy = Math.max(3.6, heightAt(desiredCx, desiredCz, this.layout) + 4.4);
       this.controls.target.x += (desiredTx - this.controls.target.x) * fk;
       this.controls.target.z += (desiredTz - this.controls.target.z) * fk;
       this.camera.position.x += (desiredCx - this.camera.position.x) * fk;
@@ -1980,16 +2431,16 @@ export class World {
       // Same direction as the light was set up with; only its target moves.
       this.sun.position.set(cx - 32, 30, cz + 18);
       this.sun.target.updateMatrixWorld();
-      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowDirty = true;
     }
-    // Shadow maps are re-rendered on a schedule: at 60 Hz that is every frame,
-    // on a phone a handful of times a second, which nobody notices and the GPU
-    // certainly does.
-    if (this.shadowHz > 0) {
+    // Shadow maps are re-rendered on a schedule when active or dirty: idle paused scenes
+    // skip redundant shadow passes completely.
+    if (this.renderer.shadowMap.enabled && (this.shadowDirty || (this.shadowHz > 0 && speed > 0))) {
       this.shadowClock += dt;
-      const period = 1 / this.shadowHz;
-      if (this.shadowClock >= period) {
+      const period = this.shadowHz > 0 ? 1 / this.shadowHz : 0;
+      if (this.shadowDirty || this.shadowClock >= period) {
         this.shadowClock = 0;
+        this.shadowDirty = false;
         this.renderer.shadowMap.needsUpdate = true;
       }
     }

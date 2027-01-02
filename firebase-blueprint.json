@@ -1,0 +1,243 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private player profile stored strictly under the owning authenticated user ID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID matching the parent document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Player display name."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Verified Google account email."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Google profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "CloudSave": {
+      "title": "CloudSave",
+      "description": "Native-map village simulation save slot owned by an authenticated player.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player who owns this save slot."
+        },
+        "slot": {
+          "type": "integer",
+          "description": "Save slot index (1 to 3)."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Village name."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Human-readable summary shown in the cloud saves list."
+        },
+        "biome": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Map biome key."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Current simulation year."
+        },
+        "pop": {
+          "type": "integer",
+          "description": "Current village population."
+        },
+        "tier": {
+          "type": "integer",
+          "description": "Settlement tier (1 to 3)."
+        },
+        "version": {
+          "type": "integer",
+          "description": "Simulation save schema version."
+        },
+        "gameState": {
+          "type": "object",
+          "description": "Full simulation state stored as a native Firestore map."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "slot", "name", "summary", "biome", "year", "pop", "tier", "version", "gameState", "createdAt", "updatedAt"]
+    },
+    "PublicVillage": {
+      "title": "PublicVillage",
+      "description": "Publicly visitable read-only village showcase published by its verified owner with zero PII.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player who owns and published this village showcase."
+        },
+        "creatorName": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Public creator label (never email or photoURL)."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Village name."
+        },
+        "motto": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Custom village welcome motto."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Human-readable summary shown in the Neighbor Villages directory."
+        },
+        "biome": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Map biome key."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Current simulation year."
+        },
+        "pop": {
+          "type": "integer",
+          "description": "Current village population."
+        },
+        "tier": {
+          "type": "integer",
+          "description": "Settlement tier (1 to 3)."
+        },
+        "happiness": {
+          "type": "integer",
+          "description": "Village happiness percentage (0 to 100)."
+        },
+        "water": {
+          "type": "integer",
+          "description": "Village water coverage percentage (0 to 100)."
+        },
+        "cups": {
+          "type": "integer",
+          "description": "District football cup trophies won."
+        },
+        "version": {
+          "type": "integer",
+          "description": "Simulation save schema version."
+        },
+        "gameState": {
+          "type": "object",
+          "description": "Full simulation snapshot stored as a native Firestore map."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "creatorName", "name", "motto", "summary", "biome", "year", "pop", "tier", "happiness", "water", "cups", "version", "gameState", "createdAt", "updatedAt"]
+    },
+    "PublicGift": {
+      "title": "PublicGift",
+      "description": "Friendly neighbor applause or gift basket left in a public village guestbook with zero PII.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated sender UID."
+        },
+        "fromName": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Public sender display name (no email or photoURL)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["applause", "maize", "seeds", "chambo", "kwacha"],
+          "description": "Gift or applause category."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Friendly greeting left in the village guestbook."
+        },
+        "claimed": {
+          "type": "boolean",
+          "description": "Whether the village owner has collected the gift rewards."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["fromUid", "fromName", "kind", "message", "claimed", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile containing Google Sign-In details."
+    },
+    "/users/{userId}/saves/{slotId}": {
+      "schema": { "$ref": "#/entities/CloudSave" },
+      "description": "Owner-only cloud save slots (slot_1, slot_2, slot_3) holding native-map simulation snapshots."
+    },
+    "/publicVillages/{villageId}": {
+      "schema": { "$ref": "#/entities/PublicVillage" },
+      "description": "Publicly visitable neighbor village showcases keyed by owner UID, containing zero PII."
+    },
+    "/publicVillages/{villageId}/gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/PublicGift" },
+      "description": "Neighbor cheers, guestbook greetings and welcome gift baskets left for a public village."
+    }
+  }
+}

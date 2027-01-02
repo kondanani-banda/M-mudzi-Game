@@ -38,3 +38,25 @@ test('village welfare is reflected in household status', () => {
   sim.syncFamilies(s);
   assert.ok(s.families.every((f) => f.welfare === 'Well off'));
 });
+
+test('households pay monthly taxes scaled by welfare, housing, and council levy', () => {
+  const s = sim.createGame('village');
+  assert.ok(s.householdTax > 0);
+  const sum = s.families.reduce((n, f) => n + f.tax, 0);
+  assert.equal(s.householdTax, sum);
+
+  const baseTax = s.householdTax;
+  sim.setLevy(s, 2);
+  assert.ok(s.householdTax > baseTax, 'high levy raises household taxes');
+
+  sim.setLevy(s, 0);
+  s.hunger = 0.35;
+  sim.syncFamilies(s);
+  assert.ok(s.householdTax < baseTax, 'struggling households pay lower taxes');
+
+  s.hunger = 0;
+  s.happiness = 80;
+  sim.syncFamilies(s);
+  assert.ok(s.householdTax > baseTax, 'well-off households pay higher taxes');
+});
+

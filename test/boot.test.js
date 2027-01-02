@@ -114,6 +114,7 @@ test('the game boots: module evaluation, first frame, no errors', async () => {
   const { window, raf, errors } = await boot();
   const game = window.__mmudzi;
   assert.ok(game, 'the game exposed its state on window.__mmudzi');
+  assert.equal(game.monthSeconds, 86400, '1 real day (86400s) equals 1 game month');
   assert.ok(game.state.buildings.length > 0, 'a new game starts with buildings');
   assert.equal(errors.length, 0, `the page logged errors: ${errors.join('; ')}`);
 

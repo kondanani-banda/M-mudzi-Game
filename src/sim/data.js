@@ -109,6 +109,8 @@ export const BUILDINGS = {
     desc: 'Cuts commercial fertilizer prices by 15%.' },
   market: { cat: 'commerce', name: 'Covered Marketplace', w: 6, h: 5, cost: 2600000, bricks: 12000, time: 2, workers: 40, income: 320000, tier: 2,
     desc: 'Permanent shelter. +8% on all crop sales.' },
+  pier: { cat: 'commerce', name: 'Lakeside Pier & Boats', w: 3, h: 2, cost: 320000, time: 1, workers: 6, income: 165000, happy: 10, nearWater: true, tier: 2,
+    desc: 'Wooden lake jetty with moored boats, harbour shed & colourful shore parasols beside the water.' },
   kiln: { cat: 'commerce', name: 'Brick Kiln', w: 4, h: 3, cost: 180000, time: 1, workers: 20, tier: 1,
     desc: '8,000 bricks per dry-season month. Burns firewood.' },
   solargrid: { cat: 'commerce', name: 'Solar Mini-grid', w: 4, h: 3, cost: 4800000, time: 2, workers: 4, income: 90000, power: true, tier: 2,
@@ -140,6 +142,16 @@ export const BUILDINGS = {
     desc: 'A cool gathering ring beneath a giant baobab tree. Boosts nearby home happiness.' },
   pitch: { cat: 'services', name: 'Village Football Pitch', w: 5, h: 4, cost: 280000, time: 1, happy: 24, tier: 1,
     desc: 'A dirt pitch with wooden goalposts where the whole village cheers on weekends.' },
+  arch: { cat: 'services', name: 'Village Welcome Arch', w: 2, h: 1, cost: 95000, time: 1, happy: 12, tier: 1,
+    desc: 'Carved timber gate welcoming visitors along the path. Boosts nearby home happiness.' },
+  baobabseat: { cat: 'services', name: 'Baobab Reading Bench', w: 2, h: 2, cost: 80000, time: 1, happy: 12, tier: 1,
+    desc: 'A shaded stone-and-timber seat beneath a young baobab where elders tell stories.' },
+  flowerwalk: { cat: 'services', name: 'Jacaranda Flower Walk', w: 2, h: 2, cost: 110000, time: 1, happy: 14, tier: 1,
+    desc: 'Twin blossom beds flanking a pebble walkway and warm evening lanterns.' },
+  gazebo: { cat: 'services', name: 'Chief’s Shade Gazebo', w: 2, h: 2, cost: 240000, time: 1, happy: 18, tier: 2,
+    desc: 'Thatched octagonal pavilion with drums for shade, gatherings and peace.' },
+  homestead: { cat: 'services', name: 'Chief’s Homestead', w: 3, h: 3, cost: 140000, time: 1, happy: 16, unique: true, tier: 1,
+    desc: 'Your shaded courtyard for mango & pawpaw trees and friendly pets. Boosts village warmth and monthly food.' },
   monument: { cat: 'services', name: 'Boma Heritage Tower', w: 5, h: 5, cost: 24000000, bricks: 60000, time: 6,
     workers: 40, upkeep: 250000, unique: true, tier: 3,
     desc: 'A landmark tower for the whole district. Hold it standing for 12 months for a Heritage Victory; +20 happiness and +15% levy income.' },
@@ -177,8 +189,9 @@ export const COVERAGE = {
   clinic: 16, hospital: 26,
   school: 17, brickschool: 20, secondary: 24,
   police: 16, hall: 14,
-  stalls: 12, market: 20,
+  stalls: 12, market: 20, pier: 12,
   garden: 9, plaza: 13, pitch: 18,
+  arch: 10, baobabseat: 12, flowerwalk: 10, gazebo: 14, homestead: 14,
 };
 
 export const SERVICE_GROUPS = {
@@ -217,13 +230,14 @@ export const MATERIAL_COST = {
   townblock: { bricks: 220 }, clinic: { bricks: 100, cement: 4 }, hospital: { bricks: 220, cement: 12 },
   brickschool: { bricks: 180 }, secondary: { bricks: 200, cement: 6 }, stalls: { poles: 4 },
   market: { bricks: 180, cement: 5 }, chigayo: { bricks: 100, iron: 5 }, kiln: { bricks: 60 },
-  fishery: { poles: 4 }, factory: { bricks: 240, cement: 8, iron: 10 },
+  fishery: { poles: 4 }, pier: { poles: 6 }, factory: { bricks: 240, cement: 8, iron: 10 },
   ginnery: { bricks: 160, iron: 6 }, tobaccobarn: { bricks: 90, iron: 4 },
   depot: { bricks: 140, iron: 6 }, solargrid: { bricks: 56, iron: 8 },
   police: { bricks: 120, cement: 4 }, hall: { bricks: 180, iron: 6 },
   golosale: { bricks: 40 }, tailor: { bricks: 40 }, bikeshop: { bricks: 30 },
   mobilemoney: { bricks: 20 }, auction: { bricks: 250 }, kiosk: { bricks: 20, cement: 4 },
   cementworks: { bricks: 80 }, workshop: { bricks: 80, cement: 4 },
+  homestead: { poles: 4 },
   monument: { bricks: 400, cement: 30, iron: 40 },
 };
 
@@ -341,3 +355,291 @@ export const UPGRADES = {
   school: 'brickschool',
   clinic: 'hospital',
 };
+
+// Across-the-river & regional highway trade routes linking your boma to neighbouring districts.
+export const TRADE_ROUTES = {
+  lilongwe: {
+    name: 'Lilongwe Grain Corridor',
+    cost: 400000,
+    income: 110000,
+    good: 'maize',
+    bonus: 0.12,
+    tier: 1,
+    desc: 'Regional highway grain trucks pay +12% on maize sales and MK 110k/mo contract fees.',
+  },
+  salima: {
+    name: 'Salima Lakeshore Run',
+    cost: 320000,
+    income: 85000,
+    good: 'chambo',
+    bonus: 0.15,
+    needs: 'fishery',
+    tier: 1,
+    desc: 'Chilled matolas connect your river landing to lake markets (+15% chambo & MK 85k/mo).',
+  },
+  kasungu: {
+    name: 'Kasungu Estate Exchange',
+    cost: 750000,
+    income: 165000,
+    good: 'tobacco',
+    bonus: 0.15,
+    tier: 2,
+    desc: 'Express highway convoy adds +15% on cash crops and MK 165k/mo contract fees.',
+  },
+};
+
+export const DAILY_TASKS = [
+  {
+    id: 'water_bucket',
+    title: 'Chief’s Morning Well Inspection',
+    desc: 'Organise families to sweep the borehole apron and clear rainwater channels.',
+    cta: 'Inspected & swept',
+    rewardDesc: '+MK 65,000, +400 kg maize, +3% health',
+  },
+  {
+    id: 'granary_sweep',
+    title: 'Sun-Dry the Maize Sacks',
+    desc: 'Air out the nkhokwe granaries and gather fresh thatch poles with the youth.',
+    cta: 'Dry & restack grain',
+    rewardDesc: '+600 kg maize, +5 poles',
+  },
+  {
+    id: 'field_weeding',
+    title: 'Community Ridging Morning',
+    desc: 'Neighbouring compounds team up to weed ridges and spread compost.',
+    cta: 'Join field morning',
+    rewardDesc: '+4% soil fertility, +6 bags fertiliser',
+  },
+  {
+    id: 'school_reading',
+    title: 'Story Hour Under the Baobab',
+    desc: 'Elders read Chichewa fables to pupils while parents bring honey-cakes.',
+    cta: 'Host story hour',
+    rewardDesc: '+4% education, +MK 55,000 gift',
+  },
+  {
+    id: 'market_sweeping',
+    title: 'Market Dawn Market-Fee Round',
+    desc: 'Open the stalls early with spotless tables for travelling bicycle traders.',
+    cta: 'Open dawn stalls',
+    rewardDesc: '+MK 110,000 levy, +300 kg groundnuts',
+  },
+  {
+    id: 'pond_trees',
+    title: 'Acacia Sapling Walk',
+    desc: 'Plant young indigenous saplings along the riverbank footpaths.',
+    cta: 'Plant saplings',
+    rewardDesc: '+5% forest cover, +8 poles',
+  },
+];
+
+export const CARAVAN_DEALS = [
+  {
+    id: 'salt_spice',
+    title: 'Blantyre Solar & Fuel Cart',
+    desc: 'A travelling truck offers lamp diesel and sweet dried maize bags at a steep discount.',
+    cost: 85000,
+    rewardDesc: '+45 L fuel, +1,400 kg maize',
+  },
+  {
+    id: 'fertiliser_wagon',
+    title: 'Urea & Hybrid Seed Wagon',
+    desc: 'Surplus bags from a cooperative convoy heading north.',
+    cost: 110000,
+    rewardDesc: '+14 bags fertiliser, +500 kg maize',
+  },
+  {
+    id: 'brick_masons',
+    title: 'Mobile Kiln & Pole Delivery',
+    desc: 'Artisans haul cured kiln bricks and seasoned bluegum poles right to your yard.',
+    cost: 135000,
+    rewardDesc: '+4,500 bricks, +18 poles',
+  },
+  {
+    id: 'cement_convoy',
+    title: 'Hardware Trader’s Convoy',
+    desc: 'Bargain bags of Portland cement and bright malata roofing sheets.',
+    cost: 185000,
+    rewardDesc: '+9 cement, +5 iron sheets',
+  },
+  {
+    id: 'dairy_goats',
+    title: 'Lilongwe Livestock Drovers',
+    desc: 'Hardy breeding goats, laying hens and two heifers looking for pasture.',
+    cost: 130000,
+    rewardDesc: '+6 goats, +12 chickens, +2 cattle',
+  },
+  {
+    id: 'chambo_icebox',
+    title: 'Salima Lakeshore Ice-Box',
+    desc: 'Fresh Lake Malawi chambo and maize flour bundles straight off the highway.',
+    cost: 95000,
+    rewardDesc: '+450 kg chambo, +900 kg maize',
+  },
+];
+
+export const SEASON_FESTIVALS = {
+  3: {
+    name: 'Kukolola Harvest Thanksgiving',
+    cost: 120000,
+    desc: 'First-fruits drums, roasted green maize and village dances to thank the land.',
+    rewardDesc: '+6 happiness, +500 kg feast maize, bonfire celebration',
+  },
+  6: {
+    name: 'Mwambo Independence & Bonfire Night',
+    cost: 150000,
+    desc: 'Choir harmonies, village flags, chambo feast and warm fires under the July stars.',
+    rewardDesc: '+6 happiness, +300 kg chambo, +2% education',
+  },
+  10: {
+    name: 'Chikondwelero Rain-Calling Gathering',
+    cost: 100000,
+    desc: 'Elders bless seed baskets with traditional drums as November thunderclouds gather.',
+    rewardDesc: '+6 happiness, +4% soil fertility, +600 kg maize',
+  },
+};
+
+export const FOOTBALL_RIVALS = [
+  'Dedza Stars',
+  'Salima Eagles',
+  'Nsanje Rovers',
+  'Zomba Highlanders',
+  'Nkhotakota United',
+  'Kasungu Flames',
+];
+
+export const ORCHARD_TREES = {
+  mango: {
+    name: 'Mango Tree',
+    cost: 45000,
+    happy: 2,
+    foodKg: 120,
+    desc: 'Wide green canopy dropping sweet ripe mangoes (+120 kg maize-equiv/mo, +2 happiness).',
+  },
+  pawpaw: {
+    name: 'Pawpaw Grove',
+    cost: 35000,
+    happy: 2,
+    health: 2,
+    desc: 'Vitamin-rich papayas beside the compound (+2% health, +2 happiness).',
+  },
+  banana: {
+    name: 'Banana Clump',
+    cost: 40000,
+    happy: 2,
+    income: 18000,
+    desc: 'Plump golden hands sold at morning stalls (+MK 18,000/mo, +2 happiness).',
+  },
+  avocado: {
+    name: 'Avocado Tree',
+    cost: 65000,
+    happy: 3,
+    income: 26000,
+    foodKg: 80,
+    desc: 'Rich highland pears prized along the boma road (+MK 26,000/mo, +80 kg food, +3 happiness).',
+  },
+};
+
+export const HOMESTEAD_PETS = {
+  dog: {
+    name: 'Village Guard Dog',
+    cost: 30000,
+    happy: 3,
+    security: 4,
+    desc: 'Friendly ridgeback pup who trots around the gate (+4% security, +3 happiness).',
+  },
+  pigeons: {
+    name: 'White Pigeon Loft',
+    cost: 45000,
+    happy: 4,
+    desc: 'Tame doves circling the rafters bring serenity (+4 happiness).',
+  },
+  guineafowl: {
+    name: 'Spotted Guinea Fowl',
+    cost: 35000,
+    happy: 3,
+    soil: 2,
+    desc: 'Speckled flock pecking insects out of your courtyard (+3 happiness, +2% soil care).',
+  },
+};
+
+export const VILLAGER_FAVORS = [
+  {
+    id: 'flour_parcel',
+    jobs: ['Farmer', 'Ganyu worker', 'Miller'],
+    title: 'Share Fresh Maize Flour',
+    prompt: 'Could we carry a warm basket of fresh ufa flour to elders by the well?',
+    cta: 'Deliver flour basket',
+    rewardDesc: '+MK 28,000 gift & +2% warmth',
+    money: 28000,
+    maize: 150,
+  },
+  {
+    id: 'seedling_water',
+    jobs: ['Farmer', 'Fisher', 'Herder'],
+    title: 'Water Path Saplings',
+    prompt: 'Our young acacia saplings look thirsty in the afternoon sun.',
+    cta: 'Water saplings',
+    rewardDesc: '+2% forest cover & +MK 22,000 tip',
+    money: 22000,
+    forest: 2,
+  },
+  {
+    id: 'clinic_errand',
+    jobs: ['Nurse', 'Teacher', 'Pupil'],
+    title: 'Carry Herbs to Clinic',
+    prompt: 'Will you help carry bundled lemongrass and clean cloths to Chipatala?',
+    cta: 'Carry bundle',
+    rewardDesc: '+2% health & +MK 25,000 thanks',
+    money: 25000,
+    health: 2,
+  },
+  {
+    id: 'market_tally',
+    jobs: ['Trader', 'Artisan', 'Police officer', 'Factory worker'],
+    title: 'Help Tidy Morning Stalls',
+    prompt: 'A quick sweep before the bicycle traders roll in brings brisk business!',
+    cta: 'Tidy & greet traders',
+    rewardDesc: '+MK 42,000 market tip & +2% warmth',
+    money: 42000,
+  },
+];
+
+export const SHOW_CATEGORIES = {
+  maize: {
+    id: 'maize',
+    name: 'Giant Golden Maize Cob',
+    cost: 40000,
+    desc: 'Show off plump sun-dried nkhokwe cobs before the district judges.',
+  },
+  livestock: {
+    id: 'livestock',
+    name: 'Prize Ng’ombe & Goats',
+    cost: 50000,
+    desc: 'Parade healthy cattle and glossy goats along the village green.',
+  },
+  choir: {
+    id: 'choir',
+    name: 'Village Choir & Chitenje',
+    cost: 35000,
+    desc: 'Bright woven banners, mbira harmonies and joyful community dance.',
+  },
+};
+
+export const GIFT_BASKETS = {
+  applause: { kind: 'applause', name: 'Send Applause ❤️', desc: 'Leave friendly applause (+MK 25k welcome cheer).' },
+  maize: { kind: 'maize', name: 'Maize Gift Sack', desc: 'Send +600 kg fresh maize to their granary.' },
+  seeds: { kind: 'seeds', name: 'Seed & Fertiliser', desc: 'Send +6 bags fertiliser & +3% soil blessing.' },
+  chambo: { kind: 'chambo', name: 'Chambo Fish Hamper', desc: 'Send +250 kg smoked Lake Malawi chambo.' },
+  kwacha: { kind: 'kwacha', name: 'Friendship Grant', desc: 'Send +MK 75,000 civic goodwill gift.' },
+};
+
+export const GREETING_PRESETS = [
+  'Beautiful compounds and shady trees!',
+  'Zikomo! Warm greetings from our village!',
+  'Your marketplace looks lively and welcoming!',
+  'May your harvests stay plentiful!',
+];
+
+
+

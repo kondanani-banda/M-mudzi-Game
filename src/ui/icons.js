@@ -43,6 +43,13 @@ export const ICONS = {
   chart: svg('<rect x="3" y="3.5" width="18" height="17" rx="3"/><path d="M7 15.5l3.5-4 3 2.5L17 9" stroke="var(--ic-green, #30d158)"/>'),
   soundOn: svg('<path d="M4 9.5h3.5l5-4v13l-5-4H4z"/><path d="M16 9a4.5 4.5 0 0 1 0 6M18.6 6.4a8 8 0 0 1 0 11.2" stroke="var(--ic-green, #30d158)"/>'),
   soundOff: svg('<path d="M4 9.5h3.5l5-4v13l-5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5" stroke="var(--ic-red, #ff453a)"/>'),
+  fullscreenEnter: svg('<path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/>'),
+  fullscreenExit: svg('<path d="M9 4v3.5A1.5 1.5 0 0 1 7.5 9H4M20 9h-3.5A1.5 1.5 0 0 1 15 7.5V4M15 20v-3.5a1.5 1.5 0 0 1 1.5-1.5H20M4 15h3.5A1.5 1.5 0 0 1 9 16.5V20"/>'),
+  music: svg('<path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>'),
+  sky: svg('<path d="M12 3.5v2M5.5 7.5l1.4 1.4M18.5 7.5l-1.4 1.4M3.5 14h17"/><path d="M7.5 14a4.5 4.5 0 0 1 9 0" stroke="var(--ic-yellow, #ffd60a)"/>'),
+  news: svg('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 9h6M7 12.5h10M7 16h7M15.5 8.5h1.5"/>'),
+  heart: svg('<path d="M12 20s-7-4.5-7-9.8a4 4 0 0 1 7-2.6 4 4 0 0 1 7 2.6c0 5.3-7 9.8-7 9.8z" stroke="var(--ic-red, #ff453a)"/>'),
+  gift: svg('<rect x="3.5" y="9" width="17" height="11" rx="1.5"/><path d="M3 9h18M12 9v11" stroke="var(--ic-orange, #ff9f0a)"/><path d="M12 9c-1.5-3-5-3-5-1s3.5 2 5 1zM12 9c1.5-3 5-3 5-1s-3.5 2-5 1z" stroke="var(--ic-orange, #ff9f0a)"/>'),
 };
 
 export const FLAG = `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="Flag of Malawi">
